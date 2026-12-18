@@ -1838,6 +1838,8 @@ static void RtEnsureDesign06Dock(void *self, void *root_node, size_t open_count)
     }
 }
 
+static void RtApplyLobbyCaption(void);
+
 static bool hook_rival_init(void *self) {
     bool ok = g_orig_rival_init ? g_orig_rival_init(self) : true;
     if (!ok || !self) return ok;
