@@ -947,6 +947,18 @@ static void RtResetLobbyBrowserState(void) {
     g_rt_next_page_node = nullptr;
 }
 
+static void RtDismissPickerPreparingOverlay(void *picker) {
+    if (!picker) return;
+    void *prep = *(void **)((uint8_t *)picker + 0x358);
+    if (prep && *(void ***)prep) {
+        void **pvt = *(void ***)prep;
+        if (pvt[0x668 / 8]) {
+            ((void (*)(void *))pvt[0x668 / 8])(prep);
+        }
+        *(void **)((uint8_t *)picker + 0x358) = nullptr;
+    }
+}
+
 static void RtClearMatchKeepBrowser(void) {
     g_rt_picker_ready_confirmed = false;
     g_picker_from_battle_start = false;
@@ -2046,6 +2058,7 @@ static bool RtHandlePickerTouch(void *picker, void *node) {
                 g_rt_local_ended = true;
             }
         }
+        RtDismissPickerPreparingOverlay(picker);
         RtClearMatchKeepBrowser();
         [JumputiRtPvpHud hideReadyWaitOverlay];
         [JumputiRtPvpHud refreshTimerPill];
@@ -2106,6 +2119,7 @@ static void RtProceedPickerAfterBothReady(void) {
         aborted = g_rt_local_ended || !rt_pvp::g_state.active;
     }
     if (aborted) {
+        RtDismissPickerPreparingOverlay(picker);
         g_picker_from_battle_start = false;
         g_picker_pending_x1 = g_picker_pending_x2 = g_picker_pending_touch = g_picker_pending_evt = nullptr;
         auto fn_rel = (void (*)(void *))(yds_va::kRefRelease + g_rt_slide);
@@ -2168,6 +2182,7 @@ static void hook_picker_battle_start(void *self, void *a1, void *a2) {
         }
     }
     if (intercept) {
+        RtDismissPickerPreparingOverlay(self);
         g_picker_from_battle_start = true;
         g_picker_pending_x1 = a1;
         g_picker_pending_x2 = a2;
@@ -3938,6 +3953,7 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
                     g_rt_local_ended = true;
                 }
                 [self sendBattleResultAsync:YES winnerId:0];
+                RtDismissPickerPreparingOverlay(g_active_picker_view);
                 RtClearMatchKeepBrowser();
                 [self refreshTimerPill];
                 if (hadPicker && g_rt_lobby_browser_mode && !RtIsTransitioning()) {
@@ -4227,12 +4243,16 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
                     }
                 }
                 if (!queueSurvivorWin && !wasInBattle && !localEnded) {
+                    NSString *timeoutMsg = [reason isEqualToString:@"ready_timeout"]
+                        ? JSTR(@"準備時間切れ (30秒)。対戦をキャンセルしました。", @"Ready timer expired (30s). Match cancelled.")
+                        : JSTR(@"相手がバトル開始前に退出しました。", @"Opponent left before battle started.");
                     dispatch_async(dispatch_get_main_queue(), ^{
                         [self hideReadyWaitOverlay];
                         if (g_active_picker_view) {
+                            RtDismissPickerPreparingOverlay(g_active_picker_view);
                             RtClearMatchKeepBrowser();
                             if (g_rt_lobby_browser_mode) RtPopScene();
-                            RtShowSimpleAlert(@"RT-PvP", JSTR(@"相手がバトル開始前に退出しました。", @"Opponent left before battle started."));
+                            RtShowSimpleAlert(@"RT-PvP", timeoutMsg);
                         }
                     });
                 }
