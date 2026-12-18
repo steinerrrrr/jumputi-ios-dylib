@@ -1625,62 +1625,14 @@ static void *RtBuildDockRefreshBtnVisual(float w, float h, bool pressed) {
 }
 
 static void RtEnsureNotchlessLobbyFrame(void *root_node, float win_w, float win_h, float dock_top_screen) {
+    (void)win_w;
+    (void)win_h;
+    (void)dock_top_screen;
     if (!root_node) return;
-    void *pl185_ss = RtFindSSNode(root_node, "pl_com_185");
-    void *pl185_cc = nullptr;
-    if (pl185_ss) {
+    if (void *pl185_ss = RtFindSSNode(root_node, "pl_com_185")) {
         void **svt = *(void ***)pl185_ss;
-        pl185_cc = (svt && svt[0xf0 / 8]) ? ((void *(*)(void *))svt[0xf0 / 8])(pl185_ss) : *(void **)((uint8_t *)pl185_ss + 0x28);
-    }
-    void *frame_parent = root_node;
-    int frame_z = 1;
-    if (pl185_cc) {
-        void **fvt = *(void ***)pl185_cc;
-        if (fvt && fvt[0x268 / 8]) {
-            void *p = ((void *(*)(void *))fvt[0x268 / 8])(pl185_cc);
-            if (p) frame_parent = p;
-        }
-        if (fvt && fvt[0x030 / 8]) {
-            frame_z = ((int (*)(void *))fvt[0x030 / 8])(pl185_cc);
-        }
+        void *pl185_cc = (svt && svt[0xf0 / 8]) ? ((void *(*)(void *))svt[0xf0 / 8])(pl185_ss) : *(void **)((uint8_t *)pl185_ss + 0x28);
         RtSetSSPartVisible(pl185_ss, pl185_cc, false, true);
-    }
-
-    float txt_y = 822.0f;
-    if (void *txt_ss = RtFindSSNode(root_node, "txt_c_c_rival")) {
-        void **tvt = *(void ***)txt_ss;
-        void *txt_cc = (tvt && tvt[0xf0 / 8]) ? ((void *(*)(void *))tvt[0xf0 / 8])(txt_ss) : *(void **)((uint8_t *)txt_ss + 0x28);
-        float cy = 0.0f;
-        if (txt_cc) {
-            void **cvt = *(void ***)txt_cc;
-            if (cvt && cvt[0x0f0 / 8]) cy = ((float (*)(void *))cvt[0x0f0 / 8])(txt_cc);
-        }
-        float sy = *(float *)((uint8_t *)txt_ss + 0x17c);
-        if (cy > 600.0f && cy < 950.0f) txt_y = cy;
-        else if (sy > 600.0f && sy < 950.0f) txt_y = sy;
-    }
-    float root_shift_y = (win_h > 1136.0f) ? (win_h - 1136.0f) * 0.5f : 0.0f;
-    float dock_top_in_root = dock_top_screen - root_shift_y;
-    float frame_top = txt_y + 24.0f;
-    float frame_bot = fmaxf(78.0f, dock_top_in_root + 8.0f);
-    if (frame_top - frame_bot < 200.0f) frame_bot = frame_top - 200.0f;
-    float frame_h = frame_top - frame_bot;
-    float frame_cy = (frame_top + frame_bot) * 0.5f;
-
-    void *rep = RtGetCocosChildByName(frame_parent, "rtLobbyFrameNode");
-    if (!rep) {
-        rep = RtLoadBundlePngSprite("rt_pvp_ui/rt_lobby_frame.png");
-        if (rep) {
-            RtSetCocosNodeName(rep, "rtLobbyFrameNode");
-            void **pvt = *(void ***)frame_parent;
-            ((void (*)(void *, void *, int))pvt[0x218 / 8])(frame_parent, rep, frame_z);
-        }
-    }
-    if (rep) {
-        void **rvt = *(void ***)rep;
-        ((void (*)(void *, bool))rvt[0x170 / 8])(rep, true);
-        ((void (*)(void *, float, float))rvt[0x090 / 8])(rep, 625.0f / 629.0f, frame_h / 740.0f);
-        ((void (*)(void *, float, float))rvt[0x0c8 / 8])(rep, win_w * 0.5f, frame_cy);
     }
 }
 
@@ -1810,7 +1762,7 @@ static void RtEnsureDesign06Dock(void *self, void *root_node, size_t open_count)
 
             void **svt = *(void ***)self;
             ((void (*)(void *, void *, int))svt[0x218 / 8])(self, dock, 30);
-            JLog(@"RT_PVP mounted Design #06 dock (%.0fx%.0f @ y=%.1f safe_bot=%.1f)", dock_w, dock_h, dock_cy, dock_bottom);
+            JLog(@"RT_PVP mounted Design #06 dock noframe (%.0fx%.0f @ y=%.1f safe_bot=%.1f)", dock_w, dock_h, dock_cy, dock_bottom);
         }
     }
 
