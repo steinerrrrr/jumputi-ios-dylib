@@ -1323,12 +1323,23 @@ static NSString *ParentZipRelForPath(NSString *rel) {
 }
 
 static BOOL IsHarmlessProbeRel(NSString *rel) {
-    return [rel hasPrefix:@"quest_event_talk/"] || [rel hasPrefix:@"bt_quest_koma_talk_"] ||
-           [rel containsString:@"_zh."] ||
-           [rel hasPrefix:@"99_parts/"] || [rel hasPrefix:@"asset/images/touch_particle/"] ||
-           [rel hasPrefix:@"font/"] || [rel hasPrefix:@"SpriteStudio/"] ||
-           [rel isEqualToString:@"bt_chara/book/"] || [rel containsString:@"/dummy/"] ||
-           [rel hasPrefix:@"brit/"];
+    if ([rel hasPrefix:@"quest_event_talk/"] || [rel hasPrefix:@"bt_quest_koma_talk_"] ||
+        [rel containsString:@"_zh."] ||
+        [rel hasPrefix:@"99_parts/"] || [rel hasPrefix:@"asset/images/"] ||
+        [rel hasPrefix:@"font/"] || [rel hasPrefix:@"SpriteStudio/"] ||
+        [rel isEqualToString:@"bt_chara/book/"] || [rel containsString:@"/dummy/"] ||
+        [rel hasPrefix:@"brit/"] ||
+        [rel isEqualToString:@"ss_character_motion/common.zip"] ||
+        [rel isEqualToString:@"ss_character_motion/effect"] ||
+        [rel isEqualToString:@"ss_character_motion/effect.zip"]) {
+        return YES;
+    }
+    if ([rel hasPrefix:@"ss_character_motion/CM_"] && [rel hasSuffix:@".zip"]) {
+        NSString *base = [[rel lastPathComponent] stringByDeletingPathExtension];
+        NSString *fdRel = [NSString stringWithFormat:@"ss_character_motion/%@/%@_first_dl.ssbp", base, base];
+        if (BundleFallbackForRel(fdRel) != nil) return YES;
+    }
+    return NO;
 }
 
 static NSData *FetchUrlSync(NSString *urlStr, NSInteger *outStatus) {

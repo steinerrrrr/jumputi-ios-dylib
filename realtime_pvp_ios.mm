@@ -4,6 +4,7 @@
 #include <mach-o/dyld.h>
 #include <mach/mach.h>
 #include <sys/mman.h>
+#include <atomic>
 #include <deque>
 #include <unordered_map>
 #include <cstring>
@@ -81,6 +82,8 @@ struct QueuedRemoteAction {
 
 struct State {
     std::mutex mu;
+    std::atomic<bool> active_atomic{false};
+    std::atomic<bool> local_auto_atomic{false};
     bool active = false;
     bool is_host = false;
     bool auto_allowed = false;
@@ -122,9 +125,11 @@ struct State {
 
     void reset_locked() {
         active = false;
+        active_atomic.store(false, std::memory_order_release);
         is_host = false;
         auto_allowed = false;
         local_auto_enabled = false;
+        local_auto_atomic.store(false, std::memory_order_release);
         replaying_remote = false;
         injecting_local_timeout = false;
         in_battle = false;
@@ -311,6 +316,7 @@ static constexpr uintptr_t kVtPvPTeamPickerView     = 0x1023e0ac8;
 static constexpr uintptr_t kVtPvPTeamPickerTouch    = 0x1023e11e0;
 static constexpr uintptr_t kVtPVPBattleSceneBase    = 0x1023dde80;
 static constexpr uintptr_t kVtPVPBattleSceneBase1   = 0x1023de208;
+static constexpr uintptr_t kVtPVPBattleSceneBase2   = 0x1023de2c0;
 static constexpr uintptr_t kVtPVPBattleStartState   = 0x1024b8a58;
 static constexpr uintptr_t kVtPVPDecideFirstState   = 0x102580608;
 static constexpr uintptr_t kVtPVPAbilitySkillState  = 0x1024e5f20;
@@ -750,7 +756,7 @@ static void *RtCreateRivalModelFromLobbyDictOnMain(NSDictionary *d) {
     int32_t emb = [d[@"emblem_id"] intValue] ?: 1001;
     int32_t temb = [d[@"tower_emblem_id"] intValue];
     BOOL is_temb = [d[@"is_tower_emblem"] boolValue];
-    NSString *icon = [d[@"icon_filename"] isKindOfClass:[NSString class]] ? d[@"icon_filename"] : @"101001";
+    NSString *icon = [d[@"icon_filename"] isKindOfClass:[NSString class]] ? d[@"icon_filename"] : @"";
 
     RtSetValueMapInt(vmap, "player_id", (int32_t)pid);
     RtSetValueMapInt(vmap, "opponent_id", (int32_t)pid);
@@ -959,7 +965,40 @@ static void RtDismissPickerPreparingOverlay(void *picker) {
     }
 }
 
+static void RtPruneRoomFromLobbyCacheOnMain(const std::string &roomCode) {
+    if (roomCode.empty()) return;
+    std::vector<LobbyCardEntry> removed;
+    bool erased = false;
+    {
+        std::lock_guard<std::mutex> lk(g_lobbies_mu);
+        for (auto it = g_rt_lobbies.begin(); it != g_rt_lobbies.end();) {
+            if (it->room_code == roomCode) {
+                removed.push_back(*it);
+                it = g_rt_lobbies.erase(it);
+                erased = true;
+            } else {
+                ++it;
+            }
+        }
+    }
+    if (erased && g_active_rival_view && g_rt_lobby_browser_mode && NSThread.isMainThread) {
+        RtRebuildRivalModelsOnView(g_active_rival_view);
+    }
+    if (!removed.empty()) {
+        auto fn_rel = (void (*)(void *))(yds_va::kRefRelease + g_rt_slide);
+        for (auto &oe : removed) {
+            if (oe.rival_model) fn_rel(oe.rival_model);
+        }
+    }
+}
+
 static void RtClearMatchKeepBrowser(void) {
+    std::string ended_room;
+    {
+        std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
+        ended_room = rt_pvp::g_state.room_code;
+        rt_pvp::g_state.reset_locked();
+    }
     g_rt_picker_ready_confirmed = false;
     g_picker_from_battle_start = false;
     g_picker_pending_x1 = nullptr;
@@ -975,6 +1014,7 @@ static void RtClearMatchKeepBrowser(void) {
     g_active_picker_view = nullptr;
     g_latest_opp_dict = nil;
     g_self_host_lobby_dict = nil;
+    RtPruneRoomFromLobbyCacheOnMain(ended_room);
 }
 
 static dispatch_queue_t RtLobbyNetQueue(void) {
@@ -1115,7 +1155,7 @@ static void RtPushLobbyBrowserOnMain(void) {
     if (models.empty()) {
         NSDictionary *dummy = @{
             @"room_code": @"0000", @"player_id": @1, @"player_name": @"No Open Lobbies",
-            @"player_rank": @1, @"current_point": @0, @"emblem_id": @1001, @"icon_filename": @"101001"
+            @"player_rank": @1, @"current_point": @0, @"emblem_id": @1001, @"icon_filename": @""
         };
         void *dm = RtCreateRivalModelFromLobbyDict(dummy);
         if (dm) models.push_back(dm);
@@ -1316,7 +1356,7 @@ static bool hook_pvp_top_init(void *self) {
         float px = *(float *)((uint8_t *)prac_ss + 0x178);
         float py = *(float *)((uint8_t *)prac_ss + 0x17c);
         if (px > 10.0f && px < 250.0f) prac_x = px;
-        if (py > 120.0f && py < 2000.0f) prac_y = py;
+        if (py > 120.0f && py < 2000.0f) prac_y = py + 1.0f;
     }
 
     float rx = win_w - prac_x;
@@ -1680,7 +1720,7 @@ static void RtRebuildRivalModelsOnView(void *rival_view) {
     if (models.empty()) {
         NSDictionary *dummy = @{
             @"room_code": @"0000", @"player_id": @1, @"player_name": @"No Open Lobbies",
-            @"player_rank": @1, @"current_point": @0, @"emblem_id": @1001, @"icon_filename": @"101001"
+            @"player_rank": @1, @"current_point": @0, @"emblem_id": @1001, @"icon_filename": @""
         };
         void *dm = RtCreateRivalModelFromLobbyDictOnMain(dummy);
         if (dm) { models.push_back(dm); created_dummy = true; }
@@ -2051,10 +2091,14 @@ static bool RtHandlePickerTouch(void *picker, void *node) {
     std::string nm = RtResolveTouchButtonName(node, nullptr);
     if (nm == "bt_000") {
         bool do_forfeit = false;
+        std::string forfeit_room;
+        int64_t forfeit_pid = 0;
         {
             std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
             if (rt_pvp::g_state.active && !rt_pvp::g_state.in_battle) {
                 do_forfeit = true;
+                forfeit_room = rt_pvp::g_state.room_code;
+                forfeit_pid = rt_pvp::g_state.local_player_id;
                 g_rt_local_ended = true;
             }
         }
@@ -2063,9 +2107,12 @@ static bool RtHandlePickerTouch(void *picker, void *node) {
         [JumputiRtPvpHud hideReadyWaitOverlay];
         [JumputiRtPvpHud refreshTimerPill];
         if (do_forfeit) {
-            [JumputiRtPvpHud sendBattleResultAsync:YES winnerId:0];
-            JLog(@"RT_PVP picker Back (bt_000) -> forfeited cleanly (kept lobby browser mode=%d)",
-                 g_rt_lobby_browser_mode ? 1 : 0);
+            NSString *rcStr = [NSString stringWithUTF8String:forfeit_room.c_str()] ?: @"";
+            [JumputiRtPvpHud cancelLobbyAsync:rcStr playerId:forfeit_pid thenRefresh:YES];
+            JLog(@"RT_PVP picker Back (bt_000) -> forfeited room=%@ cleanly (kept lobby browser mode=%d)",
+                 rcStr, g_rt_lobby_browser_mode ? 1 : 0);
+        } else if (g_rt_lobby_browser_mode) {
+            dispatch_async(RtLobbyNetQueue(), ^{ [JumputiRtPvpHud refreshLobbyBrowserSyncAndUpdate]; });
         }
     }
     return false;
@@ -2237,6 +2284,7 @@ static void *hook_convert_to_battle(void *info_model, void *a1, void *a2) {
             opp_id = rt_pvp::g_state.opponent_id;
             rt_pvp::g_state.auto_allowed = true;
             rt_pvp::g_state.local_auto_enabled = false;
+            rt_pvp::g_state.local_auto_atomic.store(false, std::memory_order_release);
             rt_pvp::g_state.in_battle = false;
             rt_pvp::g_state.turn_number = 1;
             rt_pvp::g_state.local_timed_out_turn = 0;
@@ -2347,6 +2395,7 @@ static FnActionIsNext           g_orig_enemy_end_is_next = nullptr;
 static FnChangePhase            g_orig_action_end_change_phase = nullptr;
 static FnStateUpdate            g_orig_pvp_scene_update = nullptr;
 static FnStateUpdate            g_orig_pvp_scene_update_10 = nullptr;
+static FnStateUpdate            g_orig_pvp_scene_update_20 = nullptr;
 static FnStateInit              g_orig_pvp_result_init = nullptr;
 static FnStateUpdate            g_orig_pvp_result_update = nullptr;
 static FnRandomLoad             g_orig_rng_load = nullptr;
@@ -2455,6 +2504,7 @@ static void hook_create_puzzle_layer(void *self, void *deck) {
         if (is_rt) {
             rt_pvp::g_state.auto_allowed = true;
             rt_pvp::g_state.local_auto_enabled = false;
+            rt_pvp::g_state.local_auto_atomic.store(false, std::memory_order_release);
             rt_pvp::g_state.in_battle = true;
             desired = rt_pvp::g_state.first_side;
         }
@@ -2497,33 +2547,28 @@ static void hook_create_puzzle_layer(void *self, void *deck) {
 }
 
 static bool hook_pvp_auto_setting(void *self) {
-    {
-        std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-        if (rt_pvp::g_state.active) {
-            bool v = rt_pvp::g_state.local_auto_enabled;
-            if (self) *(uint8_t *)((uint8_t *)self + 0x4a8) = v ? 1 : 0;
-            return v;
-        }
+    if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) {
+        bool v = rt_pvp::g_state.local_auto_atomic.load(std::memory_order_acquire);
+        if (self) *(uint8_t *)((uint8_t *)self + 0x4a8) = v ? 1 : 0;
+        return v;
     }
     return g_orig_get_auto_setting ? g_orig_get_auto_setting(self) : false;
 }
 
 static bool hook_pvp_auto_perm(void *self) {
-    {
-        std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-        if (rt_pvp::g_state.active) return true;
-    }
+    if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) return true;
     return g_orig_get_auto_perm ? g_orig_get_auto_perm(self) : false;
 }
 
 static void hook_pvp_set_auto_setting(void *self, bool enabled) {
-    {
-        std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-        if (rt_pvp::g_state.active) {
+    if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) {
+        rt_pvp::g_state.local_auto_atomic.store(enabled, std::memory_order_release);
+        if (rt_pvp::g_state.mu.try_lock()) {
             rt_pvp::g_state.local_auto_enabled = enabled;
-            if (self) *(uint8_t *)((uint8_t *)self + 0x4a8) = enabled ? 1 : 0;
-            return;
+            rt_pvp::g_state.mu.unlock();
         }
+        if (self) *(uint8_t *)((uint8_t *)self + 0x4a8) = enabled ? 1 : 0;
+        return;
     }
     if (g_orig_set_auto_setting) g_orig_set_auto_setting(self, enabled);
 }
@@ -2535,8 +2580,10 @@ static void hook_giveup_battle(void *self, bool sleep_lock) {
         if (rt_pvp::g_state.active) {
             was_active = true;
             rt_pvp::g_state.active = false;
+            rt_pvp::g_state.active_atomic.store(false, std::memory_order_release);
             rt_pvp::g_state.in_battle = false;
             rt_pvp::g_state.local_auto_enabled = false;
+            rt_pvp::g_state.local_auto_atomic.store(false, std::memory_order_release);
             rt_pvp::g_state.poll_running = false;
             rt_pvp::g_state.local_actions.clear();
             rt_pvp::g_state.remote_actions.clear();
@@ -2762,10 +2809,17 @@ static void hook_player_init(void *self) {
     }
 }
 
+static void RtCheckPendingRemoteWin(void *scene);
+
 static void hook_player_update(void *self, float dt) {
+    void *win_scene = nullptr;
     {
         std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-        if (g_pending_remote_win_result != 0) return;
+        if (g_pending_remote_win_result != 0) win_scene = g_active_pvp_scene;
+    }
+    if (win_scene) {
+        RtCheckPendingRemoteWin(win_scene);
+        return;
     }
     bool send_timeout_skip = false;
     int32_t cur_state = self ? *(int32_t *)((uint8_t *)self + 0xd8) : -1;
@@ -2898,9 +2952,14 @@ static void hook_enemy_update_auto(void *self, bool enabled) {
 }
 
 static void hook_enemy_update(void *self, float dt) {
+    void *win_scene = nullptr;
     {
         std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-        if (g_pending_remote_win_result != 0) return;
+        if (g_pending_remote_win_result != 0) win_scene = g_active_pvp_scene;
+    }
+    if (win_scene) {
+        RtCheckPendingRemoteWin(win_scene);
+        return;
     }
     if (self) {
         bool is_rt = false;
@@ -2981,24 +3040,27 @@ static void hook_enemy_start_input(void *self, int input_type) {
 }
 
 static void hook_enemy_invoke_action(void *self, const rt_pvp::InputData &data) {
+    bool is_rt = false;
     {
         std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-        if (rt_pvp::g_state.active) {
-            int32_t t = data.type();
-            if (t == 0x16) return;
-            if (t == 0x19 && self) {
-                *(int32_t *)((uint8_t *)self + 0xd8) = 4;
-                void *puzzle = *(void **)((uint8_t *)self + 0x100);
-                if (puzzle) {
-                    struct RtGridPos { uint8_t flag; uint8_t pad[3]; int32_t x; int32_t y; } pos{1, {0,0,0}, -1, -1};
-                    ((void (*)(void *, const RtGridPos *))(yds_va::kPuzzlePreviewFix + g_rt_slide))((uint8_t *)puzzle + 0x388, &pos);
-                }
-                void *pvp_node = RtGetPVPNode();
-                void *enemy_char = pvp_node ? ((void *(*)(void *))(yds_va::kPVPNodeGetCurSideChar + g_rt_slide))(pvp_node) : nullptr;
-                if (enemy_char) {
-                    ((void (*)(void *, void *))(yds_va::kPVPEnemyToTransformUnit + g_rt_slide))(self, enemy_char);
-                    return;
-                }
+        is_rt = rt_pvp::g_state.active;
+    }
+    if (is_rt) {
+        int32_t t = data.type();
+        if (t == 0x16) return;
+        if (t == 0x19 && self) {
+            *(int32_t *)((uint8_t *)self + 0xd8) = 4;
+            void *puzzle = *(void **)((uint8_t *)self + 0x100);
+            if (puzzle) {
+                struct RtGridPos { uint8_t flag; uint8_t pad[3]; int32_t x; int32_t y; } pos{1, {0,0,0}, -1, -1};
+                ((void (*)(void *, const RtGridPos *))(yds_va::kPuzzlePreviewFix + g_rt_slide))((uint8_t *)puzzle + 0x388, &pos);
+            }
+            void *pvp_node = RtGetPVPNode();
+            void *enemy_char = pvp_node ? ((void *(*)(void *))(yds_va::kPVPNodeGetCurSideChar + g_rt_slide))(pvp_node) : nullptr;
+            if (enemy_char && *(void ***)enemy_char) {
+                void **cvt = *(void ***)enemy_char;
+                if (cvt[0x198 / 8]) ((void (*)(void *))cvt[0x198 / 8])(enemy_char);
+                return;
             }
         }
     }
@@ -3147,8 +3209,10 @@ static void RtCheckPendingRemoteWin(void *scene) {
         g_forced_pvp_result = pending;
         g_suppress_complete_report = true;
         rt_pvp::g_state.active = false;
+        rt_pvp::g_state.active_atomic.store(false, std::memory_order_release);
         rt_pvp::g_state.in_battle = false;
         rt_pvp::g_state.local_auto_enabled = false;
+        rt_pvp::g_state.local_auto_atomic.store(false, std::memory_order_release);
         rt_pvp::g_state.poll_running = false;
         rt_pvp::g_state.local_timed_out_turn = 0;
         rt_pvp::g_state.remote_timed_out_turn = 0;
@@ -3186,6 +3250,7 @@ static void RtCheckPendingRemoteWin(void *scene) {
         if (cur_state && *(void ***)cur_state) {
             void **cvt = *(void ***)cur_state;
             if (cvt[0x30 / 8]) ((void (*)(void *))cvt[0x30 / 8])(cur_state);
+            *(int32_t *)((uint8_t *)cur_state + 8) = 4;
         }
         *(int32_t *)((uint8_t *)bmgr + 0x70) = 0;
         *(void **)((uint8_t *)bmgr + 0x68) = res_state;
@@ -3201,6 +3266,11 @@ static void hook_pvp_scene_update(void *self, float dt) {
 static void hook_pvp_scene_update_10(void *subobj, float dt) {
     if (g_orig_pvp_scene_update_10) g_orig_pvp_scene_update_10(subobj, dt);
     RtCheckPendingRemoteWin((uint8_t *)subobj - 0x10);
+}
+
+static void hook_pvp_scene_update_20(void *subobj, float dt) {
+    if (g_orig_pvp_scene_update_20) g_orig_pvp_scene_update_20(subobj, dt);
+    RtCheckPendingRemoteWin((uint8_t *)subobj - 0x20);
 }
 
 static void hook_pvp_result_init(void *self) {
@@ -3261,8 +3331,10 @@ static void hook_pvp_result_update(void *self, float dt) {
                 if (res == 1 || res == 3) winner_id = rt_pvp::g_state.local_player_id;
                 else if (res == 2 || res == 4) winner_id = rt_pvp::g_state.opponent_id;
                 rt_pvp::g_state.active = false;
+                rt_pvp::g_state.active_atomic.store(false, std::memory_order_release);
                 rt_pvp::g_state.in_battle = false;
                 rt_pvp::g_state.local_auto_enabled = false;
+                rt_pvp::g_state.local_auto_atomic.store(false, std::memory_order_release);
                 rt_pvp::g_state.poll_running = false;
                 rt_pvp::g_state.local_actions.clear();
                 rt_pvp::g_state.remote_actions.clear();
@@ -3348,6 +3420,7 @@ static void InstallRealtimePvpHooks(void) {
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x0f8, (void *)&hook_create_puzzle_layer, (void **)&g_orig_create_puzzle);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x120, (void *)&hook_pvp_scene_update, (void **)&g_orig_pvp_scene_update);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase1, 0x028, (void *)&hook_pvp_scene_update_10, (void **)&g_orig_pvp_scene_update_10);
+    RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase2, 0x3d8, (void *)&hook_pvp_scene_update_20, (void **)&g_orig_pvp_scene_update_20);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x230, (void *)&hook_pvp_auto_setting, (void **)&g_orig_get_auto_setting);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x238, (void *)&hook_pvp_auto_perm, (void **)&g_orig_get_auto_perm);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x2d0, (void *)&hook_giveup_battle, (void **)&g_orig_giveup_battle);
@@ -3769,6 +3842,7 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
             g_self_host_lobby_dict = selfHostDict;
             g_rt_lobby_page = 0;
             rt_pvp::g_state.active = true;
+            rt_pvp::g_state.active_atomic.store(true, std::memory_order_release);
             rt_pvp::g_state.is_host = true;
             rt_pvp::g_state.auto_allowed = true;
             rt_pvp::g_state.room_code = code.UTF8String ?: "";
@@ -3863,6 +3937,7 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
             g_suppress_complete_report = false;
             g_latest_opp_dict = [host isKindOfClass:[NSDictionary class]] ? host : nil;
             rt_pvp::g_state.active = true;
+            rt_pvp::g_state.active_atomic.store(true, std::memory_order_release);
             rt_pvp::g_state.is_host = false;
             rt_pvp::g_state.auto_allowed = true;
             rt_pvp::g_state.room_code = code.UTF8String ?: "";
@@ -3948,13 +4023,17 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
             [gRtReadyAlert addAction:[UIAlertAction actionWithTitle:JSTR(@"キャンセル", @"Cancel Match") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
                 gRtReadyAlert = nil;
                 bool hadPicker = (g_active_picker_view != nullptr);
+                NSString *rcStr = @"";
+                int64_t forfeitPid = 0;
                 {
                     std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
                     g_rt_local_ended = true;
+                    rcStr = [NSString stringWithUTF8String:rt_pvp::g_state.room_code.c_str()] ?: @"";
+                    forfeitPid = rt_pvp::g_state.local_player_id;
                 }
-                [self sendBattleResultAsync:YES winnerId:0];
                 RtDismissPickerPreparingOverlay(g_active_picker_view);
                 RtClearMatchKeepBrowser();
+                [self cancelLobbyAsync:rcStr playerId:forfeitPid thenRefresh:YES];
                 [self refreshTimerPill];
                 if (hadPicker && g_rt_lobby_browser_mode && !RtIsTransitioning()) {
                     RtPopScene();
@@ -4010,6 +4089,9 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
         pid = rt_pvp::g_state.local_player_id;
         if (forfeit) {
             rt_pvp::g_state.active = false;
+            rt_pvp::g_state.active_atomic.store(false, std::memory_order_release);
+            rt_pvp::g_state.local_auto_enabled = false;
+            rt_pvp::g_state.local_auto_atomic.store(false, std::memory_order_release);
             rt_pvp::g_state.poll_running = false;
         }
     }
@@ -4242,17 +4324,28 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
                         }
                     }
                 }
-                if (!queueSurvivorWin && !wasInBattle && !localEnded) {
+                if (!queueSurvivorWin && !wasInBattle) {
                     NSString *timeoutMsg = [reason isEqualToString:@"ready_timeout"]
                         ? JSTR(@"準備時間切れ (30秒)。対戦をキャンセルしました。", @"Ready timer expired (30s). Match cancelled.")
                         : JSTR(@"相手がバトル開始前に退出しました。", @"Opponent left before battle started.");
+                    std::string endedRoomCopy = room;
                     dispatch_async(dispatch_get_main_queue(), ^{
                         [self hideReadyWaitOverlay];
+                        RtPruneRoomFromLobbyCacheOnMain(endedRoomCopy);
                         if (g_active_picker_view) {
                             RtDismissPickerPreparingOverlay(g_active_picker_view);
                             RtClearMatchKeepBrowser();
                             if (g_rt_lobby_browser_mode) RtPopScene();
-                            RtShowSimpleAlert(@"RT-PvP", timeoutMsg);
+                            if (!localEnded) RtShowSimpleAlert(@"RT-PvP", timeoutMsg);
+                        } else {
+                            RtClearMatchKeepBrowser();
+                            if (!localEnded && [reason isEqualToString:@"ready_timeout"]) {
+                                RtShowSimpleAlert(@"RT-PvP", timeoutMsg);
+                            }
+                        }
+                        [self refreshTimerPill];
+                        if (g_rt_lobby_browser_mode) {
+                            dispatch_async(RtLobbyNetQueue(), ^{ [self refreshLobbyBrowserSyncAndUpdate]; });
                         }
                     });
                 }
