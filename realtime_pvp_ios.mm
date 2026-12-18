@@ -340,6 +340,8 @@ static constexpr uintptr_t kDefaultMgrGetState      = 0x101316ba8;
 static constexpr uintptr_t kPvpCreateMainPhase      = 0x100e730c4;
 static constexpr uintptr_t kVtResultMainPhase       = 0x1024b9be8;
 static constexpr uintptr_t kPvpStateSwitch          = 0x100a50990;
+static constexpr uintptr_t kDismissInputUi          = 0x100afb354;
+static constexpr uintptr_t kFieldAddTurnAction      = 0x100b07b34;
 
 // Non-virtual __DATA slots & __TEXT cave+16 trampolines (injected by build_ios_ipa.py --rt-pvp-test)
 static constexpr uintptr_t kSlotSetupRivalData      = 0x102a62800;
@@ -2849,7 +2851,7 @@ static void hook_create_puzzle_layer(void *self, void *deck) {
         }
         if (self) {
             *(uint8_t *)((uint8_t *)self + 0x4a0) = 1; // pvpSkillIntroSkip = ON
-            *(int32_t *)((uint8_t *)self + 0x4a4) = 3; // pvpGameSpeed = 4x
+            *(int32_t *)((uint8_t *)self + 0x4a4) = 4; // pvpGameSpeed = 4.0x (table[4] = 4.0f; table[3] = 2.0f)
             *(uint8_t *)((uint8_t *)self + 0x4a8) = 0; // local auto = OFF
         }
     }
@@ -2865,10 +2867,10 @@ static bool hook_pvp_get_skill_skip(void *self) {
 
 static int32_t hook_pvp_get_game_speed(void *self) {
     if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) {
-        if (self) *(int32_t *)((uint8_t *)self + 0x4a4) = 3;
-        return 3;
+        if (self) *(int32_t *)((uint8_t *)self + 0x4a4) = 4;
+        return 4;
     }
-    return g_orig_get_game_speed ? g_orig_get_game_speed(self) : 3;
+    return g_orig_get_game_speed ? g_orig_get_game_speed(self) : 4;
 }
 
 static void hook_pvp_set_skill_skip(void *self, bool enabled) {
@@ -2881,7 +2883,7 @@ static void hook_pvp_set_skill_skip(void *self, bool enabled) {
 
 static void hook_pvp_set_game_speed(void *self, int32_t speed) {
     if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) {
-        if (self) *(int32_t *)((uint8_t *)self + 0x4a4) = 3;
+        if (self) *(int32_t *)((uint8_t *)self + 0x4a4) = 4;
         return;
     }
     if (g_orig_set_game_speed) g_orig_set_game_speed(self, speed);
@@ -3318,16 +3320,31 @@ static void RtPerformSide1Transform(void *state_self, const rt_pvp::InputData &d
     uintptr_t text_lo = 0x100005b88ULL + (uintptr_t)g_rt_slide;
     uintptr_t text_hi = 0x101e61614ULL + (uintptr_t)g_rt_slide;
     bool fn_valid = (fn_tf_addr >= text_lo && fn_tf_addr < text_hi);
-    JLog(@"RT_PVP 0x19 [%s] ch=%d tf=%d floor=%p enemy_char=%p cvt=%p fn=%p valid=%d",
-         fromTag, ch_idx, (int)data.transform_idx(), enemy_floor, enemy_char, cvt, (void *)fn_tf_addr, fn_valid ? 1 : 0);
+    int res = -1;
+    int switched = 0;
     if (fn_valid && enemy_char) {
         void *bscene = *(void **)(yds_va::kGlobalBattleScenePtr + g_rt_slide);
         if (bscene && *(void ***)bscene) {
+            void *panel = *(void **)((uint8_t *)bscene + 0x3c8);
+            if (panel) {
+                ((void (*)(void *))(yds_va::kDismissInputUi + g_rt_slide))(panel);
+            }
             void **svt = *(void ***)bscene;
             if (svt[0x160 / 8]) ((void (*)(void *))svt[0x160 / 8])(bscene);
         }
-        ((void (*)(void *))fn_tf_addr)(enemy_char);
+        bool tf_ok = ((bool (*)(void *))fn_tf_addr)(enemy_char);
+        res = tf_ok ? 1 : 0;
+        if (!tf_ok && field) {
+            ((void (*)(void *, int))(yds_va::kFieldAddTurnAction + g_rt_slide))(field, 1);
+        }
+        void *mgr = *(void **)((uint8_t *)state_self + 0x40);
+        if (mgr) {
+            ((void (*)(void *, void *, int))(yds_va::kPvpStateSwitch + g_rt_slide))(mgr, state_self, 0x0c);
+            switched = 1;
+        }
     }
+    JLog(@"RT_PVP 0x19 [%s] ch=%d tf=%d floor=%p enemy_char=%p fn=%p valid=%d res=%d sw=%d",
+         fromTag, ch_idx, (int)data.transform_idx(), enemy_floor, enemy_char, (void *)fn_tf_addr, fn_valid ? 1 : 0, res, switched);
 }
 
 static void hook_enemy_update(void *self, float dt) {
@@ -3377,6 +3394,7 @@ static void hook_enemy_update(void *self, float dt) {
                  act_type, expected_seq, next_act.seq(), next_act.sender_id(), next_act.x(), next_act.y(),
                  (int)next_act.transform_idx(), (int)next_act.char_idx(), (int)next_act.support_idx());
             if (act_type == 0x19) {
+                *(int32_t *)((uint8_t *)self + 0x80) = expected_seq + 1;
                 RtPerformSide1Transform(self, next_act, "update");
             } else if (g_orig_enemy_on_data) {
                 {
