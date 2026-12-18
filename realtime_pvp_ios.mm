@@ -111,7 +111,7 @@ struct State {
     int32_t first_side = 0;
     int32_t turn_number = 1;
     int64_t active_player_id = 0;
-    int32_t turn_remaining = 30;
+    int32_t turn_remaining = 10;
     int32_t ready_remaining = 30;
     bool both_ready = false;
     int64_t last_event_id = 0;
@@ -152,7 +152,7 @@ struct State {
         first_side = 0;
         turn_number = 1;
         active_player_id = 0;
-        turn_remaining = 30;
+        turn_remaining = 10;
         ready_remaining = 30;
         both_ready = false;
         last_event_id = 0;
@@ -3169,7 +3169,7 @@ static void *hook_create_ai_action_layer(int ai_type) {
 static float hook_get_remaining_time(void *self) {
     {
         std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-        if (rt_pvp::g_state.active) return 30.0f;
+        if (rt_pvp::g_state.active) return 10.0f;
     }
     return g_orig_get_remaining_time ? g_orig_get_remaining_time(self) : 30.0f;
 }
@@ -3625,7 +3625,7 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
         if (win) [self installInWindow:win];
         bool in_battle = false;
         bool hosting_wait = false;
-        int32_t rem = 30;
+        int32_t rem = 10;
         int64_t act_pid = 0;
         int64_t my_pid = 0;
         std::string host_code;
@@ -3653,7 +3653,7 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
         }
         BOOL myTurn = (act_pid == 0 || act_pid == my_pid);
         gRtTimerPill.text = [NSString stringWithFormat:@"%@: %ds", myTurn ? JSTR(@"自分のターン", @"YOUR TURN") : JSTR(@"相手ターン", @"OPPONENT"), (int)rem];
-        gRtTimerPill.textColor = (rem <= 7 && myTurn)
+        gRtTimerPill.textColor = (rem <= 3 && myTurn)
             ? [UIColor colorWithRed:1.0 green:0.36 blue:0.36 alpha:1.0]
             : [UIColor colorWithRed:0.96 green:0.82 blue:0.32 alpha:1.0];
         gRtTimerPill.hidden = NO;
