@@ -1224,12 +1224,35 @@ static void hook_menu_item_activate(void *self) {
     if (self) {
         void **vt = *(void ***)self;
         std::string *nm = (vt && vt[0x2c8 / 8]) ? ((std::string *(*)(void *))vt[0x2c8 / 8])(self) : nullptr;
-        if (nm && *nm == "rtPvpNativeBtn") {
-            if (!RtIsTransitioning()) {
-                JLog(@"RT_PVP Duel Top Option A VS button tapped!");
-                dispatch_async(dispatch_get_main_queue(), ^{ [JumputiRtPvpHud openLobbyBrowserFromNative]; });
+        if (nm) {
+            if (*nm == "rtPvpNativeBtn") {
+                if (!RtIsTransitioning()) {
+                    JLog(@"RT_PVP Duel Top Option A VS button tapped!");
+                    dispatch_async(dispatch_get_main_queue(), ^{ [JumputiRtPvpHud openLobbyBrowserFromNative]; });
+                }
+                return;
             }
-            return;
+            if (*nm == "rtCreateLobbyBtn") {
+                if (!RtIsTransitioning()) {
+                    JLog(@"RT_PVP Design #06 Create Lobby tapped!");
+                    dispatch_async(dispatch_get_main_queue(), ^{ [JumputiRtPvpHud showCreateLobbyDialog]; });
+                }
+                return;
+            }
+            if (*nm == "rtEnterCodeBtn") {
+                if (!RtIsTransitioning()) {
+                    JLog(@"RT_PVP Design #06 Enter Code tapped!");
+                    dispatch_async(dispatch_get_main_queue(), ^{ [JumputiRtPvpHud showEnterCodeDialog]; });
+                }
+                return;
+            }
+            if (*nm == "rtRefreshLobbyBtn") {
+                if (!RtIsTransitioning()) {
+                    JLog(@"RT_PVP Design #06 Refresh tapped!");
+                    dispatch_async(RtLobbyNetQueue(), ^{ [JumputiRtPvpHud refreshLobbyBrowserSyncAndUpdate]; });
+                }
+                return;
+            }
         }
     }
     if (g_orig_menu_item_activate) g_orig_menu_item_activate(self);
@@ -1470,60 +1493,383 @@ static void hook_rival_del_dtor(void *self) {
     if (g_orig_rival_del_dtor) g_orig_rival_del_dtor(self);
 }
 
-static bool hook_rival_init(void *self) {
-    bool ok = g_orig_rival_init ? g_orig_rival_init(self) : true;
-    if (!ok || !self || !g_rt_lobby_browser_mode) return ok;
+static void RtSetCocosNodeName(void *node, const char *name) {
+    if (!node || !name) return;
+    void **vt = *(void ***)node;
+    std::string s(name);
+    ((void (*)(void *, const std::string &))vt[0x2d0 / 8])(node, s);
+}
 
-    g_active_rival_view = self;
-    g_rt_prev_page_node = nullptr;
-    g_rt_next_page_node = nullptr;
-    void *active_root = *(void **)((uint8_t *)self + 0x498);
-    if (!active_root) active_root = *(void **)((uint8_t *)self + 0x330);
-    void *root_node = active_root ? *(void **)((uint8_t *)active_root + 0x28) : nullptr;
-    void *refresh_ss = root_node ? RtFindSSNode(root_node, "obj_bt_com_001_035") : nullptr;
+static void *RtGetCocosChildByName(void *parent, const char *name) {
+    if (!parent || !name) return nullptr;
+    void **vt = *(void ***)parent;
+    std::string s(name);
+    return ((void *(*)(void *, const std::string &))vt[0x230 / 8])(parent, s);
+}
+
+static void *RtCreateLabelTTF(
+        const char *text,
+        float fontSize,
+        CocosColor4B color,
+        CocosColor4B outline,
+        int outlinePx) {
+    auto fn_label_ttf = (void *(*)(const std::string &, const std::string &, float, const CocosSize &, int, int))(yds_va::kCCLabelCreateWithTTF + g_rt_slide);
+    std::string lblText(text ? text : "");
+    std::string fontPath("font/MYUENHK-SEMIBOLD.OTF");
+    CocosSize zeroSz{0.0f, 0.0f};
+    void *lbl = fn_label_ttf(lblText, fontPath, fontSize, zeroSz, 1, 1);
+    if (lbl) {
+        void **lvt = *(void ***)lbl;
+        ((void (*)(void *, const CocosColor4B &))lvt[0x590 / 8])(lbl, color);
+        if (outlinePx > 0) {
+            ((void (*)(void *, const CocosColor4B &, int))lvt[0x5a0 / 8])(lbl, outline, outlinePx);
+        }
+    }
+    return lbl;
+}
+
+static float RtGetSafeAreaBottomCocos(float win_h) {
+    __block float safe_ui = 0.0f;
+    __block float ui_h = 0.0f;
+    void (^read_insets)(void) = ^{
+        UIWindow *kw = nil;
+        if (@available(iOS 13.0, *)) {
+            for (UIScene *sc in [UIApplication sharedApplication].connectedScenes) {
+                if (![sc isKindOfClass:[UIWindowScene class]]) continue;
+                for (UIWindow *w in ((UIWindowScene *)sc).windows) {
+                    if (w.isKeyWindow) { kw = w; break; }
+                }
+                if (kw) break;
+            }
+        }
+        if (!kw) kw = [UIApplication sharedApplication].keyWindow;
+        if (kw) {
+            if (@available(iOS 11.0, *)) safe_ui = (float)kw.safeAreaInsets.bottom;
+            ui_h = (float)kw.bounds.size.height;
+        }
+    };
+    if ([NSThread isMainThread]) {
+        read_insets();
+    } else {
+        dispatch_sync(dispatch_get_main_queue(), read_insets);
+    }
+    if (ui_h > 10.0f && safe_ui > 1.0f) {
+        float safe_cc = safe_ui * (win_h / ui_h);
+        return fmaxf(26.0f, safe_cc * 0.55f + 4.0f);
+    }
+    return (win_h > 1220.0f) ? 28.0f : 10.0f;
+}
+
+static void *RtBuildDockWideBtnVisual(
+        float w,
+        float h,
+        const char *pngPath,
+        const char *title,
+        const char *subtitle,
+        CocosColor4B outline,
+        bool pressed) {
+    auto fn_node_create = (void *(*)())(yds_va::kCCNodeCreate + g_rt_slide);
+    void *cont = fn_node_create();
+    if (!cont) return nullptr;
+    void **cvt = *(void ***)cont;
+    CocosSize sz{w, h};
+    CocosVec2 anc{0.5f, 0.5f};
+    ((void (*)(void *, const CocosSize &))cvt[0x160 / 8])(cont, sz);
+    ((void (*)(void *, const CocosVec2 &))cvt[0x148 / 8])(cont, anc);
+
+    float s = pressed ? 0.95f : 1.0f;
+    if (void *bg = RtLoadBundlePngSprite(pngPath)) {
+        void **bvt = *(void ***)bg;
+        ((void (*)(void *, float, float))bvt[0x090 / 8])(bg, (w / 234.0f) * s, (h / 90.0f) * s);
+        ((void (*)(void *, float, float))bvt[0x0c8 / 8])(bg, w * 0.5f, h * 0.5f);
+        ((void (*)(void *, void *, int))cvt[0x218 / 8])(cont, bg, 1);
+    }
+    if (void *l1 = RtCreateLabelTTF(title, 19.5f * s, {255, 255, 255, 255}, outline, 2)) {
+        void **lvt = *(void ***)l1;
+        ((void (*)(void *, float, float))lvt[0x0c8 / 8])(l1, w * 0.5f, h * 0.64f);
+        ((void (*)(void *, void *, int))cvt[0x218 / 8])(cont, l1, 2);
+    }
+    if (void *l2 = RtCreateLabelTTF(subtitle, 12.0f * s, {255, 232, 175, 255}, outline, 2)) {
+        void **lvt = *(void ***)l2;
+        ((void (*)(void *, float, float))lvt[0x0c8 / 8])(l2, w * 0.5f, h * 0.29f);
+        ((void (*)(void *, void *, int))cvt[0x218 / 8])(cont, l2, 2);
+    }
+    return cont;
+}
+
+static void *RtBuildDockRefreshBtnVisual(float w, float h, bool pressed) {
+    auto fn_node_create = (void *(*)())(yds_va::kCCNodeCreate + g_rt_slide);
+    void *cont = fn_node_create();
+    if (!cont) return nullptr;
+    void **cvt = *(void ***)cont;
+    CocosSize sz{w, h};
+    CocosVec2 anc{0.5f, 0.5f};
+    ((void (*)(void *, const CocosSize &))cvt[0x160 / 8])(cont, sz);
+    ((void (*)(void *, const CocosVec2 &))cvt[0x148 / 8])(cont, anc);
+
+    float s = pressed ? 0.95f : 1.0f;
+    if (void *bg = RtLoadBundlePngSprite("rt_pvp_ui/bt_com_001_014.png")) {
+        void **bvt = *(void ***)bg;
+        ((void (*)(void *, float, float))bvt[0x090 / 8])(bg, (w / 94.0f) * s, (h / 80.0f) * s);
+        ((void (*)(void *, float, float))bvt[0x0c8 / 8])(bg, w * 0.5f, h * 0.5f);
+        ((void (*)(void *, void *, int))cvt[0x218 / 8])(cont, bg, 1);
+    }
+    if (void *ico = RtLoadBundlePngSprite("rt_pvp_ui/bt_com_011_002.png")) {
+        void **ivt = *(void ***)ico;
+        float isc = (h * 0.62f / 60.0f) * s;
+        ((void (*)(void *, float, float))ivt[0x090 / 8])(ico, isc, isc);
+        ((void (*)(void *, float, float))ivt[0x0c8 / 8])(ico, w * 0.5f, h * 0.5f);
+        ((void (*)(void *, void *, int))cvt[0x218 / 8])(cont, ico, 2);
+    }
+    return cont;
+}
+
+static void RtEnsureNotchlessLobbyFrame(void *root_node, float win_w, float win_h, float dock_top_screen) {
+    if (!root_node) return;
+    void *pl185_ss = RtFindSSNode(root_node, "pl_com_185");
+    void *pl185_cc = nullptr;
+    if (pl185_ss) {
+        void **svt = *(void ***)pl185_ss;
+        pl185_cc = (svt && svt[0xf0 / 8]) ? ((void *(*)(void *))svt[0xf0 / 8])(pl185_ss) : *(void **)((uint8_t *)pl185_ss + 0x28);
+    }
+    void *frame_parent = root_node;
+    int frame_z = 1;
+    if (pl185_cc) {
+        void **fvt = *(void ***)pl185_cc;
+        if (fvt && fvt[0x268 / 8]) {
+            void *p = ((void *(*)(void *))fvt[0x268 / 8])(pl185_cc);
+            if (p) frame_parent = p;
+        }
+        if (fvt && fvt[0x030 / 8]) {
+            frame_z = ((int (*)(void *))fvt[0x030 / 8])(pl185_cc);
+        }
+        RtSetSSPartVisible(pl185_ss, pl185_cc, false, true);
+    }
+
+    float txt_y = 822.0f;
+    if (void *txt_ss = RtFindSSNode(root_node, "txt_c_c_rival")) {
+        void **tvt = *(void ***)txt_ss;
+        void *txt_cc = (tvt && tvt[0xf0 / 8]) ? ((void *(*)(void *))tvt[0xf0 / 8])(txt_ss) : *(void **)((uint8_t *)txt_ss + 0x28);
+        float cy = 0.0f;
+        if (txt_cc) {
+            void **cvt = *(void ***)txt_cc;
+            if (cvt && cvt[0x0f0 / 8]) cy = ((float (*)(void *))cvt[0x0f0 / 8])(txt_cc);
+        }
+        float sy = *(float *)((uint8_t *)txt_ss + 0x17c);
+        if (cy > 600.0f && cy < 950.0f) txt_y = cy;
+        else if (sy > 600.0f && sy < 950.0f) txt_y = sy;
+    }
+    float root_shift_y = (win_h > 1136.0f) ? (win_h - 1136.0f) * 0.5f : 0.0f;
+    float dock_top_in_root = dock_top_screen - root_shift_y;
+    float frame_top = txt_y + 24.0f;
+    float frame_bot = fmaxf(78.0f, dock_top_in_root + 8.0f);
+    if (frame_top - frame_bot < 200.0f) frame_bot = frame_top - 200.0f;
+    float frame_h = frame_top - frame_bot;
+    float frame_cy = (frame_top + frame_bot) * 0.5f;
+
+    void *rep = RtGetCocosChildByName(frame_parent, "rtLobbyFrameNode");
+    if (!rep) {
+        rep = RtLoadBundlePngSprite("rt_pvp_ui/rt_lobby_frame.png");
+        if (rep) {
+            RtSetCocosNodeName(rep, "rtLobbyFrameNode");
+            void **pvt = *(void ***)frame_parent;
+            ((void (*)(void *, void *, int))pvt[0x218 / 8])(frame_parent, rep, frame_z);
+        }
+    }
+    if (rep) {
+        void **rvt = *(void ***)rep;
+        ((void (*)(void *, bool))rvt[0x170 / 8])(rep, true);
+        ((void (*)(void *, float, float))rvt[0x090 / 8])(rep, 625.0f / 629.0f, frame_h / 740.0f);
+        ((void (*)(void *, float, float))rvt[0x0c8 / 8])(rep, win_w * 0.5f, frame_cy);
+    }
+}
+
+static void RtEnsureDesign06Dock(void *self, void *root_node, size_t open_count) {
+    if (!self || !root_node) return;
     void *dir = ((void *(*)())(yds_va::kDirectorGetInstance + g_rt_slide))();
     float win_w = (dir && *(float *)((uint8_t *)dir + 0x190) > 200.0f) ? *(float *)((uint8_t *)dir + 0x190) : 640.0f;
-    void *target_parent = self;
-    float bx = win_w * 0.51f, bx2 = win_w * 0.81f, by = 52.0f;
-    if (refresh_ss) {
+    float win_h = (dir && *(float *)((uint8_t *)dir + 0x194) > 200.0f) ? *(float *)((uint8_t *)dir + 0x194) : 1136.0f;
+
+    if (void *refresh_ss = RtFindSSNode(root_node, "obj_bt_com_001_035")) {
         void **svt = *(void ***)refresh_ss;
-        void *rc = ((void *(*)(void *))svt[0xf0 / 8])(refresh_ss);
-        if (rc) {
-            void *p = *(void **)((uint8_t *)rc + 0x190);
-            float ry = *(float *)((uint8_t *)rc + 0x54);
-            if (p && ry != 0.0f) {
-                target_parent = p;
-                by = ry;
-                void **rcvt = *(void ***)rc;
-                ((void (*)(void *, float, float))rcvt[0x0c8 / 8])(rc, win_w * 0.19f, ry);
+        void *refresh_cc = (svt && svt[0xf0 / 8]) ? ((void *(*)(void *))svt[0xf0 / 8])(refresh_ss) : *(void **)((uint8_t *)refresh_ss + 0x28);
+        RtSetSSPartVisible(refresh_ss, refresh_cc, false, true);
+    }
+
+    float dock_w = (win_w > 630.0f) ? 616.0f : (win_w - 24.0f);
+    float dock_h = (win_h > 1220.0f) ? 94.0f : 88.0f;
+    float dock_bottom = RtGetSafeAreaBottomCocos(win_h);
+    float dock_cy = dock_bottom + dock_h * 0.5f;
+    float dock_top = dock_bottom + dock_h;
+
+    RtEnsureNotchlessLobbyFrame(root_node, win_w, win_h, dock_top);
+
+    void *dock = RtGetCocosChildByName(self, "rtLobbyBottomDock");
+    if (!dock) {
+        auto fn_node_create = (void *(*)())(yds_va::kCCNodeCreate + g_rt_slide);
+        dock = fn_node_create();
+        if (dock) {
+            RtSetCocosNodeName(dock, "rtLobbyBottomDock");
+            void **dvt = *(void ***)dock;
+            CocosSize dsz{dock_w, dock_h};
+            CocosVec2 danc{0.5f, 0.5f};
+            ((void (*)(void *, const CocosSize &))dvt[0x160 / 8])(dock, dsz);
+            ((void (*)(void *, const CocosVec2 &))dvt[0x148 / 8])(dock, danc);
+            ((void (*)(void *, float, float))dvt[0x0c8 / 8])(dock, win_w * 0.5f, dock_cy);
+
+            if (void *dbg = RtLoadBundlePngSprite("rt_pvp_ui/rt_dock_bg.png")) {
+                void **bvt = *(void ***)dbg;
+                ((void (*)(void *, float, float))bvt[0x090 / 8])(dbg, dock_w / 616.0f, dock_h / 96.0f);
+                ((void (*)(void *, float, float))bvt[0x0c8 / 8])(dbg, dock_w * 0.5f, dock_h * 0.5f);
+                ((void (*)(void *, void *, int))dvt[0x218 / 8])(dock, dbg, 1);
+            }
+
+            float btn_h = dock_h - 20.0f;
+            float pad_x = 14.0f;
+            float gap_x = 10.0f;
+            float inner_w = dock_w - 2.0f * pad_x - 2.0f * gap_x;
+            float w_create = inner_w * 0.443f;
+            float w_code = inner_w * 0.415f;
+            float w_ref = inner_w - w_create - w_code;
+            float btn_y = dock_h * 0.5f;
+
+            float cx_create = pad_x + w_create * 0.5f;
+            float cx_code = pad_x + w_create + gap_x + w_code * 0.5f;
+            float cx_ref = pad_x + w_create + gap_x + w_code + gap_x + w_ref * 0.5f;
+
+            auto fn_item_create = (void *(*)())(yds_va::kCCMenuItemSpriteCreate + g_rt_slide);
+            auto fn_set_norm = (void (*)(void *, void *))(yds_va::kCCMenuItemSetNormalImg + g_rt_slide);
+            auto fn_set_sel = (void (*)(void *, void *))(yds_va::kCCMenuItemSetSelImg + g_rt_slide);
+            auto fn_menu_create = (void *(*)())(yds_va::kCCMenuCreate + g_rt_slide);
+
+            void *menu = fn_menu_create();
+            if (menu) {
+                void **mvt = *(void ***)menu;
+                ((void (*)(void *, float, float))mvt[0x0c8 / 8])(menu, 0.0f, 0.0f);
+
+                auto add_item = [&](void *norm, void *sel, const char *nm, float cx) {
+                    void *it = (norm && sel) ? fn_item_create() : nullptr;
+                    if (!it) return;
+                    fn_set_norm(it, norm);
+                    fn_set_sel(it, sel);
+                    RtSetCocosNodeName(it, nm);
+                    void **ivt = *(void ***)it;
+                    ((void (*)(void *, float, float))ivt[0x0c8 / 8])(it, cx, btn_y);
+                    ((void (*)(void *, void *, int))mvt[0x210 / 8])(menu, it, 1);
+                };
+
+                bool jp = JumputiIsJapaneseMode();
+                add_item(
+                    RtBuildDockWideBtnVisual(w_create, btn_h, "rt_pvp_ui/bt_com_002_003.png",
+                                             jp ? "＋ ルーム作成" : "+ Create Lobby",
+                                             jp ? "公開 / 4桁コード" : "Public or 4-Digit Code",
+                                             {44, 16, 4, 255}, false),
+                    RtBuildDockWideBtnVisual(w_create, btn_h, "rt_pvp_ui/bt_com_002_003.png",
+                                             jp ? "＋ ルーム作成" : "+ Create Lobby",
+                                             jp ? "公開 / 4桁コード" : "Public or 4-Digit Code",
+                                             {44, 16, 4, 255}, true),
+                    "rtCreateLobbyBtn", cx_create);
+
+                add_item(
+                    RtBuildDockWideBtnVisual(w_code, btn_h, "rt_pvp_ui/bt_com_001_011.png",
+                                             jp ? "# コード入力" : "# Enter Code",
+                                             jp ? "コードで参加" : "Join Friend Room",
+                                             {8, 28, 48, 255}, false),
+                    RtBuildDockWideBtnVisual(w_code, btn_h, "rt_pvp_ui/bt_com_001_011.png",
+                                             jp ? "# コード入力" : "# Enter Code",
+                                             jp ? "コードで参加" : "Join Friend Room",
+                                             {8, 28, 48, 255}, true),
+                    "rtEnterCodeBtn", cx_code);
+
+                add_item(
+                    RtBuildDockRefreshBtnVisual(w_ref, btn_h, false),
+                    RtBuildDockRefreshBtnVisual(w_ref, btn_h, true),
+                    "rtRefreshLobbyBtn", cx_ref);
+
+                ((void (*)(void *, void *, int))dvt[0x218 / 8])(dock, menu, 5);
+            }
+
+            if (void *badge = fn_node_create()) {
+                RtSetCocosNodeName(badge, "rtDockBadgeNode");
+                void **bgvt = *(void ***)badge;
+                ((void (*)(void *, float, float))bgvt[0x0c8 / 8])(
+                    badge, cx_ref + w_ref * 0.5f - 4.0f, btn_y + btn_h * 0.5f - 4.0f);
+                if (void *bsp = RtLoadBundlePngSprite("rt_pvp_ui/rt_badge_circle.png")) {
+                    void **spvt = *(void ***)bsp;
+                    ((void (*)(void *, float, float))spvt[0x090 / 8])(bsp, 0.86f, 0.86f);
+                    ((void (*)(void *, void *, int))bgvt[0x218 / 8])(badge, bsp, 1);
+                }
+                if (void *blbl = RtCreateLabelTTF("0", 14.5f, {255, 255, 255, 255}, {24, 10, 4, 255}, 2)) {
+                    RtSetCocosNodeName(blbl, "rtDockBadgeLabel");
+                    void **lvt = *(void ***)blbl;
+                    ((void (*)(void *, float, float))lvt[0x0c8 / 8])(blbl, 0.0f, 0.5f);
+                    ((void (*)(void *, void *, int))bgvt[0x218 / 8])(badge, blbl, 2);
+                }
+                ((void (*)(void *, void *, int))dvt[0x218 / 8])(dock, badge, 8);
+            }
+
+            void **svt = *(void ***)self;
+            ((void (*)(void *, void *, int))svt[0x218 / 8])(self, dock, 30);
+            JLog(@"RT_PVP mounted Design #06 dock (%.0fx%.0f @ y=%.1f safe_bot=%.1f)", dock_w, dock_h, dock_cy, dock_bottom);
+        }
+    }
+
+    char cnt_buf[16];
+    if (open_count > 99) snprintf(cnt_buf, sizeof(cnt_buf), "99+");
+    else snprintf(cnt_buf, sizeof(cnt_buf), "%zu", open_count);
+    if (dock) {
+        if (void *badge = RtGetCocosChildByName(dock, "rtDockBadgeNode")) {
+            if (void *blbl = RtGetCocosChildByName(badge, "rtDockBadgeLabel")) {
+                void **lvt = *(void ***)blbl;
+                std::string s(cnt_buf);
+                ((void (*)(void *, const std::string &))lvt[0x580 / 8])(blbl, s);
             }
         }
     }
 
-    void **pvt = *(void ***)target_parent;
-    void *create_btn = RtCreateCCBIButton("99_parts/p_bt_com_000_001.ccbi",
-                                          JumputiIsJapaneseMode() ? "ルーム作成" : "Create\nLobby",
-                                          "rtCreateLobbyBtn",
-                                          (uint8_t *)self + 0x310,
-                                          0.64f);
-    if (create_btn) {
-        void **vt = *(void ***)create_btn;
-        ((void (*)(void *, float, float))vt[0x0c8 / 8])(create_btn, bx, by);
-        ((void (*)(void *, void *, int))pvt[0x218 / 8])(target_parent, create_btn, 30);
+    float pager_y = dock_top + 28.0f;
+    if (g_rt_prev_page_node) {
+        void **pvt = *(void ***)g_rt_prev_page_node;
+        ((void (*)(void *, float, float))pvt[0x0c8 / 8])(g_rt_prev_page_node, win_w * 0.16f, pager_y);
+    }
+    if (g_rt_next_page_node) {
+        void **nvt = *(void ***)g_rt_next_page_node;
+        ((void (*)(void *, float, float))nvt[0x0c8 / 8])(g_rt_next_page_node, win_w * 0.84f, pager_y);
+    }
+}
+
+static bool hook_rival_init(void *self) {
+    bool ok = g_orig_rival_init ? g_orig_rival_init(self) : true;
+    if (!ok || !self) return ok;
+    void *active_root = *(void **)((uint8_t *)self + 0x498);
+    if (!active_root) active_root = *(void **)((uint8_t *)self + 0x330);
+    void *root_node = active_root ? *(void **)((uint8_t *)active_root + 0x28) : nullptr;
+    if (!g_rt_lobby_browser_mode) {
+        if (root_node) {
+            if (void *pl185 = RtFindSSNode(root_node, "pl_com_185")) {
+                void **svt = *(void ***)pl185;
+                void *cc = (svt && svt[0xf0 / 8]) ? ((void *(*)(void *))svt[0xf0 / 8])(pl185) : *(void **)((uint8_t *)pl185 + 0x28);
+                RtSetSSPartVisible(pl185, cc, true, true);
+            }
+            if (void *ref = RtFindSSNode(root_node, "obj_bt_com_001_035")) {
+                void **svt = *(void ***)ref;
+                void *cc = (svt && svt[0xf0 / 8]) ? ((void *(*)(void *))svt[0xf0 / 8])(ref) : *(void **)((uint8_t *)ref + 0x28);
+                RtSetSSPartVisible(ref, cc, true, true);
+            }
+        }
+        return ok;
     }
 
-    void *code_btn = RtCreateCCBIButton("99_parts/p_bt_com_000_003.ccbi",
-                                        JumputiIsJapaneseMode() ? "コード入力" : "Enter\nCode",
-                                        "rtEnterCodeBtn",
-                                        (uint8_t *)self + 0x310,
-                                        0.68f);
-    if (code_btn) {
-        void **vt = *(void ***)code_btn;
-        ((void (*)(void *, float, float))vt[0x0c8 / 8])(code_btn, bx2, by);
-        ((void (*)(void *, void *, int))pvt[0x218 / 8])(target_parent, code_btn, 30);
-    }
+    g_active_rival_view = self;
+    g_rt_prev_page_node = nullptr;
+    g_rt_next_page_node = nullptr;
+    void *dir = ((void *(*)())(yds_va::kDirectorGetInstance + g_rt_slide))();
+    float win_w = (dir && *(float *)((uint8_t *)dir + 0x190) > 200.0f) ? *(float *)((uint8_t *)dir + 0x190) : 640.0f;
+    float win_h = (dir && *(float *)((uint8_t *)dir + 0x194) > 200.0f) ? *(float *)((uint8_t *)dir + 0x194) : 1136.0f;
+    float dock_h = (win_h > 1220.0f) ? 94.0f : 88.0f;
+    float pager_y = RtGetSafeAreaBottomCocos(win_h) + dock_h + 28.0f;
 
-    float pager_y = by + 72.0f;
+    void **self_vt = *(void ***)self;
     void *prev_btn = RtCreateCCBIButton("99_parts/p_bt_com_000_001.ccbi",
                                         JumputiIsJapaneseMode() ? "< 前へ" : "< Prev",
                                         "rtPrevPageBtn",
@@ -1533,7 +1879,7 @@ static bool hook_rival_init(void *self) {
         void **vt = *(void ***)prev_btn;
         ((void (*)(void *, float, float))vt[0x0c8 / 8])(prev_btn, win_w * 0.16f, pager_y);
         ((void (*)(void *, bool))vt[0x170 / 8])(prev_btn, false);
-        ((void (*)(void *, void *, int))pvt[0x218 / 8])(target_parent, prev_btn, 31);
+        ((void (*)(void *, void *, int))self_vt[0x218 / 8])(self, prev_btn, 32);
         g_rt_prev_page_node = prev_btn;
     }
     void *next_btn = RtCreateCCBIButton("99_parts/p_bt_com_000_001.ccbi",
@@ -1545,18 +1891,27 @@ static bool hook_rival_init(void *self) {
         void **vt = *(void ***)next_btn;
         ((void (*)(void *, float, float))vt[0x0c8 / 8])(next_btn, win_w * 0.84f, pager_y);
         ((void (*)(void *, bool))vt[0x170 / 8])(next_btn, false);
-        ((void (*)(void *, void *, int))pvt[0x218 / 8])(target_parent, next_btn, 31);
+        ((void (*)(void *, void *, int))self_vt[0x218 / 8])(self, next_btn, 32);
         g_rt_next_page_node = next_btn;
     }
 
+    size_t open_cnt = 0;
+    {
+        std::lock_guard<std::mutex> lk(g_lobbies_mu);
+        open_cnt = g_rt_lobbies.size();
+    }
+    if (root_node) {
+        RtEnsureDesign06Dock(self, root_node, open_cnt);
+    }
+    RtApplyLobbyCaption();
     RtEnsureRivalTouchable(self);
-    JLog(@"RT_PVP hook_rival_init self=%p parent=%p refresh=%p create=%p code=%p",
-         self, target_parent, refresh_ss, create_btn, code_btn);
+    JLog(@"RT_PVP hook_rival_init Design #06 self=%p root=%p open=%zu", self, root_node, open_cnt);
     return ok;
 }
 
 static void RtApplyLobbyBrowserUI(void *self) {
     if (!self || !g_rt_lobby_browser_mode) return;
+    RtApplyLobbyCaption();
     void *active_root = *(void **)((uint8_t *)self + 0x498);
     if (!active_root) active_root = *(void **)((uint8_t *)self + 0x330);
     void *root_node = active_root ? *(void **)((uint8_t *)active_root + 0x28) : nullptr;
@@ -1573,7 +1928,7 @@ static void RtApplyLobbyBrowserUI(void *self) {
     if ((size_t)g_rt_lobby_page >= total_pages) g_rt_lobby_page = (int32_t)(total_pages - 1);
     size_t base_idx = (size_t)g_rt_lobby_page * 4;
 
-    void *refresh_ss = RtFindSSNode(root_node, "obj_bt_com_001_035");
+    RtEnsureDesign06Dock(self, root_node, open_count);
     if (g_rt_prev_page_node) {
         void **cvt = *(void ***)g_rt_prev_page_node;
         ((void (*)(void *, bool))cvt[0x170 / 8])(g_rt_prev_page_node, total_pages > 1 && g_rt_lobby_page > 0);
@@ -1620,19 +1975,6 @@ static void RtApplyLobbyBrowserUI(void *self) {
                  JumputiIsJapaneseMode() ? "挑戦するロビーを選択してください！" : "Select a lobby to challenge!");
     }
     RtSetSSLabelText(root_node, "txt_c_c_rival", top_buf);
-
-    char num_buf[32];
-    snprintf(num_buf, sizeof(num_buf), JumputiIsJapaneseMode() ? "%zu 件" : "%zu Open", open_count);
-    if (refresh_ss) {
-        *(uint8_t *)((uint8_t *)refresh_ss + 0x88) = 1;
-        void **rsvt = *(void ***)refresh_ss;
-        if (rsvt && rsvt[0xd0 / 8]) ((void (*)(void *, bool, bool))rsvt[0xd0 / 8])(refresh_ss, true, true);
-        void *refresh_cc = *(void **)((uint8_t *)refresh_ss + 0x28);
-        if (refresh_cc) {
-            RtSetSSLabelText(refresh_cc, "txt_c_c_list", JumputiIsJapaneseMode() ? "更新" : "Refresh");
-            RtSetSSLabelText(refresh_cc, "txt_c_c_num", num_buf);
-        }
-    }
 
     for (int i = 0; i < 4; ++i) {
         char card_nm[32];
@@ -2367,7 +2709,14 @@ using FnUpdateEnemyMaxAct      = void (*)(void *);
 using FnCreateAIActionLayer    = void *(*)(int);
 using FnGetRemainingTime       = float (*)(void *);
 
+using FnSceneGetInt            = int32_t (*)(void *);
+using FnSceneSetInt            = void (*)(void *, int32_t);
+
 static FnSceneCreatePuzzle      g_orig_create_puzzle = nullptr;
+static FnSceneGetBool           g_orig_get_skill_skip = nullptr;
+static FnSceneGetInt            g_orig_get_game_speed = nullptr;
+static FnSceneSetBool           g_orig_set_skill_skip = nullptr;
+static FnSceneSetInt            g_orig_set_game_speed = nullptr;
 static FnSceneGetBool           g_orig_get_auto_setting = nullptr;
 static FnSceneGetBool           g_orig_get_auto_perm = nullptr;
 static FnSceneSetBool           g_orig_set_auto_setting = nullptr;
@@ -2544,8 +2893,44 @@ static void hook_create_puzzle_layer(void *self, void *deck) {
             void *pm = *(void **)((uint8_t *)pvp_node + 0x28);
             if (pm) RtSetParamInt(pm, "current_side", -1);
         }
-        if (self) *(uint8_t *)((uint8_t *)self + 0x4a8) = 0;
+        if (self) {
+            *(uint8_t *)((uint8_t *)self + 0x4a0) = 1; // pvpSkillIntroSkip = ON
+            *(int32_t *)((uint8_t *)self + 0x4a4) = 3; // pvpGameSpeed = 4x
+            *(uint8_t *)((uint8_t *)self + 0x4a8) = 0; // local auto = OFF
+        }
     }
+}
+
+static bool hook_pvp_get_skill_skip(void *self) {
+    if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) {
+        if (self) *(uint8_t *)((uint8_t *)self + 0x4a0) = 1;
+        return true;
+    }
+    return g_orig_get_skill_skip ? g_orig_get_skill_skip(self) : true;
+}
+
+static int32_t hook_pvp_get_game_speed(void *self) {
+    if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) {
+        if (self) *(int32_t *)((uint8_t *)self + 0x4a4) = 3;
+        return 3;
+    }
+    return g_orig_get_game_speed ? g_orig_get_game_speed(self) : 3;
+}
+
+static void hook_pvp_set_skill_skip(void *self, bool enabled) {
+    if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) {
+        if (self) *(uint8_t *)((uint8_t *)self + 0x4a0) = 1;
+        return;
+    }
+    if (g_orig_set_skill_skip) g_orig_set_skill_skip(self, enabled);
+}
+
+static void hook_pvp_set_game_speed(void *self, int32_t speed) {
+    if (rt_pvp::g_state.active_atomic.load(std::memory_order_acquire)) {
+        if (self) *(int32_t *)((uint8_t *)self + 0x4a4) = 3;
+        return;
+    }
+    if (g_orig_set_game_speed) g_orig_set_game_speed(self, speed);
 }
 
 static bool hook_pvp_auto_setting(void *self) {
@@ -2955,6 +3340,42 @@ static void hook_enemy_update_auto(void *self, bool enabled) {
     if (g_orig_enemy_update_auto) g_orig_enemy_update_auto(self, enabled);
 }
 
+static void RtPerformSide1Transform(void *state_self, const rt_pvp::InputData &data, const char *fromTag) {
+    if (!state_self) return;
+    *(int32_t *)((uint8_t *)state_self + 0xd8) = 4;
+    void *puzzle = *(void **)((uint8_t *)state_self + 0x100);
+    if (puzzle) {
+        struct RtGridPos { uint8_t flag; uint8_t pad[3]; int32_t x; int32_t y; } pos{1, {0,0,0}, -1, -1};
+        ((void (*)(void *, const RtGridPos *))(yds_va::kPuzzlePreviewFix + g_rt_slide))((uint8_t *)puzzle + 0x388, &pos);
+    }
+    void *field = *(void **)(yds_va::kGlobalBattleFieldPtr + g_rt_slide);
+    void *area = field ? *(void **)((uint8_t *)field + 0x70) : nullptr;
+    void *enemy_floor = area ? ((void *(*)(void *))(yds_va::kAreaGetCurrentFloor + g_rt_slide))(area) : nullptr;
+    void *enemy_char = nullptr;
+    int ch_idx = (int)data.char_idx();
+    if (enemy_floor && *(void ***)enemy_floor) {
+        void **fvt = *(void ***)enemy_floor;
+        if (fvt[0x48 / 8]) {
+            enemy_char = ((void *(*)(void *, int))fvt[0x48 / 8])(enemy_floor, ch_idx);
+        }
+    }
+    void **cvt = (enemy_char && *(void ***)enemy_char) ? *(void ***)enemy_char : nullptr;
+    uintptr_t fn_tf_addr = cvt ? (uintptr_t)cvt[0x198 / 8] : 0;
+    uintptr_t text_lo = 0x100005b88ULL + (uintptr_t)g_rt_slide;
+    uintptr_t text_hi = 0x101e61614ULL + (uintptr_t)g_rt_slide;
+    bool fn_valid = (fn_tf_addr >= text_lo && fn_tf_addr < text_hi);
+    JLog(@"RT_PVP 0x19 [%s] ch=%d tf=%d floor=%p enemy_char=%p cvt=%p fn=%p valid=%d",
+         fromTag, ch_idx, (int)data.transform_idx(), enemy_floor, enemy_char, cvt, (void *)fn_tf_addr, fn_valid ? 1 : 0);
+    if (fn_valid && enemy_char) {
+        void *bscene = *(void **)(yds_va::kGlobalBattleScenePtr + g_rt_slide);
+        if (bscene && *(void ***)bscene) {
+            void **svt = *(void ***)bscene;
+            if (svt[0x160 / 8]) ((void (*)(void *))svt[0x160 / 8])(bscene);
+        }
+        ((void (*)(void *))fn_tf_addr)(enemy_char);
+    }
+}
+
 static void hook_enemy_update(void *self, float dt) {
     void *win_scene = nullptr;
     {
@@ -3002,20 +3423,7 @@ static void hook_enemy_update(void *self, float dt) {
                  act_type, expected_seq, next_act.seq(), next_act.sender_id(), next_act.x(), next_act.y(),
                  (int)next_act.transform_idx(), (int)next_act.char_idx(), (int)next_act.support_idx());
             if (act_type == 0x19) {
-                *(int32_t *)((uint8_t *)self + 0xd8) = 4;
-                void *puzzle = *(void **)((uint8_t *)self + 0x100);
-                if (puzzle) {
-                    struct RtGridPos { uint8_t flag; uint8_t pad[3]; int32_t x; int32_t y; } pos{1, {0,0,0}, -1, -1};
-                    ((void (*)(void *, const RtGridPos *))(yds_va::kPuzzlePreviewFix + g_rt_slide))((uint8_t *)puzzle + 0x388, &pos);
-                }
-                void *pvp_node = RtGetPVPNode();
-                void *enemy_char = pvp_node ? ((void *(*)(void *))(yds_va::kPVPNodeGetCurSideChar + g_rt_slide))(pvp_node) : nullptr;
-                void **cvt = (enemy_char && *(void ***)enemy_char) ? *(void ***)enemy_char : nullptr;
-                void *fn_tf = cvt ? cvt[0x198 / 8] : nullptr;
-                JLog(@"RT_PVP replay 0x19 direct transform enemy_char=%p cvt=%p fn=%p", enemy_char, cvt, fn_tf);
-                if (fn_tf) {
-                    ((void (*)(void *))fn_tf)(enemy_char);
-                }
+                RtPerformSide1Transform(self, next_act, "update");
             } else if (g_orig_enemy_on_data) {
                 {
                     std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
@@ -3074,20 +3482,8 @@ static void hook_enemy_invoke_action(void *self, const rt_pvp::InputData &data) 
         int32_t t = data.type();
         if (t == 0x16) return;
         if (t == 0x19 && self) {
-            *(int32_t *)((uint8_t *)self + 0xd8) = 4;
-            void *puzzle = *(void **)((uint8_t *)self + 0x100);
-            if (puzzle) {
-                struct RtGridPos { uint8_t flag; uint8_t pad[3]; int32_t x; int32_t y; } pos{1, {0,0,0}, -1, -1};
-                ((void (*)(void *, const RtGridPos *))(yds_va::kPuzzlePreviewFix + g_rt_slide))((uint8_t *)puzzle + 0x388, &pos);
-            }
-            void *pvp_node = RtGetPVPNode();
-            void *enemy_char = pvp_node ? ((void *(*)(void *))(yds_va::kPVPNodeGetCurSideChar + g_rt_slide))(pvp_node) : nullptr;
-            if (enemy_char && *(void ***)enemy_char) {
-                void **cvt = *(void ***)enemy_char;
-                JLog(@"RT_PVP invoke_action 0x19 enemy_char=%p cvt=%p fn=%p", enemy_char, cvt, cvt[0x198 / 8]);
-                if (cvt[0x198 / 8]) ((void (*)(void *))cvt[0x198 / 8])(enemy_char);
-                return;
-            }
+            RtPerformSide1Transform(self, data, "invoke");
+            return;
         }
     }
     if (g_orig_enemy_invoke_action) g_orig_enemy_invoke_action(self, data);
@@ -3447,9 +3843,13 @@ static void InstallRealtimePvpHooks(void) {
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x120, (void *)&hook_pvp_scene_update, (void **)&g_orig_pvp_scene_update);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase1, 0x028, (void *)&hook_pvp_scene_update_10, (void **)&g_orig_pvp_scene_update_10);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase2, 0x3d8, (void *)&hook_pvp_scene_update_20, (void **)&g_orig_pvp_scene_update_20);
+    RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x1f0, (void *)&hook_pvp_get_skill_skip, (void **)&g_orig_get_skill_skip);
+    RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x1f8, (void *)&hook_pvp_get_game_speed, (void **)&g_orig_get_game_speed);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x230, (void *)&hook_pvp_auto_setting, (void **)&g_orig_get_auto_setting);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x238, (void *)&hook_pvp_auto_perm, (void **)&g_orig_get_auto_perm);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x2d0, (void *)&hook_giveup_battle, (void **)&g_orig_giveup_battle);
+    RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x308, (void *)&hook_pvp_set_skill_skip, (void **)&g_orig_set_skill_skip);
+    RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x310, (void *)&hook_pvp_set_game_speed, (void **)&g_orig_set_game_speed);
     RtPatchVtableSlot(yds_va::kVtPVPBattleSceneBase, 0x320, (void *)&hook_pvp_set_auto_setting, (void **)&g_orig_set_auto_setting);
 
     RtPatchVtableSlot(yds_va::kVtPVPBattleStartState, 0x040, (void *)&hook_pvp_battle_start_init, (void **)&g_orig_battle_start_init);
