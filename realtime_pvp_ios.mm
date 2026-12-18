@@ -2847,7 +2847,7 @@ static void hook_player_update(void *self, float dt) {
         ((void (*)(void *))(yds_va::kPlayerInputStopCpu + g_rt_slide))(self);
         rt_pvp::InputData skip;
         skip.raw[0x00] = 1;
-        skip.set_seq(*(int32_t *)((uint8_t *)self + 0x80));
+        skip.set_sender_id(*(int32_t *)((uint8_t *)self + 0x80));
         skip.set_type(0x26);
         rt_pvp::g_state.injecting_local_timeout = true;
         g_orig_player_on_data(self, skip);
@@ -2886,6 +2886,8 @@ static void hook_player_on_data(void *self, const rt_pvp::InputData &data) {
         }
     }
     if (stream_now) {
+        JLog(@"RT_PVP local_action turn=%d type=0x%x seq=%d sender=%d x=%d y=%d tf=%d ch=%d sup=%d",
+             turn, copy.type(), copy.seq(), copy.sender_id(), copy.x(), copy.y(), (int)copy.transform_idx(), (int)copy.char_idx(), (int)copy.support_idx());
         std::vector<rt_pvp::InputData> single{ copy };
         NSString *body = RtBuildActionsJson(turn, single, false, pid, room);
         [JumputiRtPvpHud sendActionsBatchAsync:body];
@@ -2991,18 +2993,39 @@ static void hook_enemy_update(void *self, float dt) {
                 }
             }
         }
-        if (is_rt && has_act && g_orig_enemy_on_data) {
+        if (is_rt && has_act) {
             int32_t expected_seq = *(int32_t *)((uint8_t *)self + 0x80);
+            int32_t act_type = next_act.type();
             next_act.raw[0x00] = 1;
-            next_act.set_seq(expected_seq);
-            {
-                std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-                rt_pvp::g_state.replaying_remote = true;
-            }
-            g_orig_enemy_on_data(self, next_act);
-            {
-                std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-                rt_pvp::g_state.replaying_remote = false;
+            next_act.set_sender_id(expected_seq);
+            JLog(@"RT_PVP replay type=0x%x exp_seq=%d seq=%d sender=%d x=%d y=%d tf=%d ch=%d sup=%d",
+                 act_type, expected_seq, next_act.seq(), next_act.sender_id(), next_act.x(), next_act.y(),
+                 (int)next_act.transform_idx(), (int)next_act.char_idx(), (int)next_act.support_idx());
+            if (act_type == 0x19) {
+                *(int32_t *)((uint8_t *)self + 0xd8) = 4;
+                void *puzzle = *(void **)((uint8_t *)self + 0x100);
+                if (puzzle) {
+                    struct RtGridPos { uint8_t flag; uint8_t pad[3]; int32_t x; int32_t y; } pos{1, {0,0,0}, -1, -1};
+                    ((void (*)(void *, const RtGridPos *))(yds_va::kPuzzlePreviewFix + g_rt_slide))((uint8_t *)puzzle + 0x388, &pos);
+                }
+                void *pvp_node = RtGetPVPNode();
+                void *enemy_char = pvp_node ? ((void *(*)(void *))(yds_va::kPVPNodeGetCurSideChar + g_rt_slide))(pvp_node) : nullptr;
+                void **cvt = (enemy_char && *(void ***)enemy_char) ? *(void ***)enemy_char : nullptr;
+                void *fn_tf = cvt ? cvt[0x198 / 8] : nullptr;
+                JLog(@"RT_PVP replay 0x19 direct transform enemy_char=%p cvt=%p fn=%p", enemy_char, cvt, fn_tf);
+                if (fn_tf) {
+                    ((void (*)(void *))fn_tf)(enemy_char);
+                }
+            } else if (g_orig_enemy_on_data) {
+                {
+                    std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
+                    rt_pvp::g_state.replaying_remote = true;
+                }
+                g_orig_enemy_on_data(self, next_act);
+                {
+                    std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
+                    rt_pvp::g_state.replaying_remote = false;
+                }
             }
         }
     }
@@ -3061,6 +3084,7 @@ static void hook_enemy_invoke_action(void *self, const rt_pvp::InputData &data) 
             void *enemy_char = pvp_node ? ((void *(*)(void *))(yds_va::kPVPNodeGetCurSideChar + g_rt_slide))(pvp_node) : nullptr;
             if (enemy_char && *(void ***)enemy_char) {
                 void **cvt = *(void ***)enemy_char;
+                JLog(@"RT_PVP invoke_action 0x19 enemy_char=%p cvt=%p fn=%p", enemy_char, cvt, cvt[0x198 / 8]);
                 if (cvt[0x198 / 8]) ((void (*)(void *))cvt[0x198 / 8])(enemy_char);
                 return;
             }
