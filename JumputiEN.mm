@@ -1570,65 +1570,13 @@ typedef void (*ssres_adddata2_fn)(std::string *, void *, const std::string &, co
 static ssplayer_setdata_fn orig_ssplayer_setData = NULL;
 static ssplayer_play_fn orig_ssplayer_play = NULL;
 static ssplayer_vt688_fn orig_ssplayer_vt688 = NULL;
+static void RecoverMissingPack(void *self, const std::string &packName);
 
 static void hook_ssplayer_setData(void *self, const std::string &packName) {
     if (!self) return;
     orig_ssplayer_setData(self, packName);
-    uintptr_t dataPtr = *(uintptr_t *)((char *)self + 0x4e8);
-    if (dataPtr == 0 && !packName.empty()) {
-        void *resMgr = *(void **)((char *)self + 0x4e0);
-        NSString *nsPack = [NSString stringWithUTF8String:packName.c_str()];
-        JLog(@"SSPLAYER_SETDATA_MISS pack=%@", nsPack ?: @"?");
-        if (resMgr && nsPack.length > 0 && ![nsPack isEqualToString:@"/"]) {
-            NSMutableArray<NSString *> *probes = [NSMutableArray arrayWithObjects:
-                [NSString stringWithFormat:@"ss_character_motion/common/skilleffect/%@/%@.ssbp", nsPack, nsPack],
-                [NSString stringWithFormat:@"ss_character_motion/common/legend_effect/project/%@.ssbp", nsPack],
-                [NSString stringWithFormat:@"ss_character_motion/common/gimmick_effect/%@/%@.ssbp", nsPack, nsPack],
-                [NSString stringWithFormat:@"ss_character_motion/common/gimmick_effect/%@.ssbp", nsPack],
-                [NSString stringWithFormat:@"sprite_studio/chara_effect/effect/%@.ssbp", nsPack],
-                nil];
-            if ([nsPack hasPrefix:@"bomb"]) {
-                [probes insertObject:[NSString stringWithFormat:@"ss_character_motion/common/skilleffect/bomb/%@.ssbp", nsPack] atIndex:0];
-            } else if ([nsPack hasPrefix:@"bind"]) {
-                [probes insertObject:[NSString stringWithFormat:@"ss_character_motion/common/skilleffect/bind/%@.ssbp", nsPack] atIndex:0];
-            } else if ([nsPack hasPrefix:@"gion_"]) {
-                [probes insertObject:[NSString stringWithFormat:@"ss_character_motion/common/gion/%@/%@.ssbp", nsPack, nsPack] atIndex:0];
-            } else if ([nsPack isEqualToString:@"drop_block_skillPanel"]) {
-                [probes insertObject:@"ss_character_motion/common/skilleffect/drop_block_panel/drop_block_skillPanel.ssbp" atIndex:0];
-            } else {
-                [probes addObject:[NSString stringWithFormat:@"ss_character_motion/common/skilleffect/debuff/%@/%@.ssbp", nsPack, nsPack]];
-            }
-            intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-            ssres_adddata2_fn addData = (ssres_adddata2_fn)((uintptr_t)0x10099a8e0 + (uintptr_t)slide);
-            for (NSString *rel in probes) {
-                NSString *cached = EnsureCdnAsset(rel) ?: BundleFallbackForRel(rel);
-                if (cached) {
-                    std::string outKey;
-                    std::string sRel(rel.UTF8String);
-                    std::string emptyDir;
-                    addData(&outKey, resMgr, packName, sRel, emptyDir);
-                    orig_ssplayer_setData(self, packName);
-                    if (*(uintptr_t *)((char *)self + 0x4e8) != 0) {
-                        JLog(@"SSPLAYER_SETDATA_RECOVERED pack=%@ via %@", nsPack, rel);
-                        break;
-                    }
-                }
-            }
-            if (*(uintptr_t *)((char *)self + 0x4e8) == 0) {
-                NSString *fallbackRel = @"sprite_studio/chara_effect/effect/blow_red_normal.ssbp";
-                NSString *cached = EnsureCdnAsset(fallbackRel) ?: BundleFallbackForRel(fallbackRel);
-                if (cached) {
-                    std::string outKey;
-                    std::string sRel(fallbackRel.UTF8String);
-                    std::string emptyDir;
-                    addData(&outKey, resMgr, packName, sRel, emptyDir);
-                    orig_ssplayer_setData(self, packName);
-                    if (*(uintptr_t *)((char *)self + 0x4e8) != 0) {
-                        JLog(@"SSPLAYER_SETDATA_FALLBACK pack=%@ via %@", nsPack, fallbackRel);
-                    }
-                }
-            }
-        }
+    if (*(uintptr_t *)((char *)self + 0x4e8) == 0 && !packName.empty()) {
+        RecoverMissingPack(self, packName);
     }
 }
 
@@ -1788,6 +1736,16 @@ static void RecoverMissingPack(void *self, const std::string &packName) {
         NSMutableArray<NSString *> *probes = [NSMutableArray arrayWithObjects:
             [NSString stringWithFormat:@"ss_character_motion/common/skilleffect/%@/%@.ssbp", nsPack, nsPack],
             [NSString stringWithFormat:@"ss_character_motion/common/legend_effect/project/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/legend_effect/buff/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/legend_effect/debuff/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/legend_effect/heal/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/skillmotion/buff/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/skillmotion/debuff/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/skillmotion/fever_up/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/skillmotion/fever_down/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/skillmotion/misdirection/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/skillmotion/resurrection/%@.ssbp", nsPack],
+            [NSString stringWithFormat:@"ss_character_motion/common/skilleffect/looks/%@.ssbp", nsPack],
             [NSString stringWithFormat:@"ss_character_motion/common/gimmick_effect/%@/%@.ssbp", nsPack, nsPack],
             [NSString stringWithFormat:@"ss_character_motion/common/gimmick_effect/%@.ssbp", nsPack],
             [NSString stringWithFormat:@"sprite_studio/chara_effect/effect/%@.ssbp", nsPack],

@@ -327,6 +327,8 @@ static constexpr uintptr_t kFloorGetMaxHp           = 0x10072478c;
 static constexpr uintptr_t kTypeinfoFloorNode       = 0x1023f1990;
 static constexpr uintptr_t kTypeinfoPartyNode       = 0x102495468;
 static constexpr uintptr_t kTypeinfoBattleFloorNode = 0x10241f4c0;
+static constexpr uintptr_t kSSPlayerMapFind         = 0x100d0fc78;
+static constexpr uintptr_t kDefaultMgrCurStateKey   = 0x100b90c30;
 static constexpr uintptr_t kDefaultMgrInstPtr       = 0x1027fc5f0;
 static constexpr uintptr_t kDefaultMgrGetState      = 0x101316ba8;
 static constexpr uintptr_t kPvpCreateMainPhase      = 0x100e730c4;
@@ -1276,7 +1278,16 @@ static bool hook_pvp_top_init(void *self) {
     bool ok = g_orig_top_init ? g_orig_top_init(self) : true;
     if (!ok || !self) return ok;
 
-    void *active_root = *(void **)((uint8_t *)self + 0x338);
+    void *ss_player = *(void **)((uint8_t *)self + 0x330);
+    void *active_root = nullptr;
+    if (ss_player) {
+        std::string ss_nm("18_000_dueltop");
+        auto fn_find_root = (void *(*)(void *, const std::string &))(yds_va::kSSPlayerMapFind + g_rt_slide);
+        void *it = fn_find_root((uint8_t *)ss_player + 0x2e0, ss_nm);
+        if (it && it != (uint8_t *)ss_player + 0x2e8) {
+            active_root = *(void **)((uint8_t *)it + 0x38);
+        }
+    }
     void *root_node = active_root ? *(void **)((uint8_t *)active_root + 0x28) : nullptr;
     void *prac_ss = root_node ? RtFindSSNode(root_node, "obj_bt_pvp_006") : nullptr;
 
@@ -1287,19 +1298,16 @@ static bool hook_pvp_top_init(void *self) {
         win_h = *(float *)((uint8_t *)dir + 0x194);
     }
     if (win_w < 200.0f || win_w > 3000.0f) win_w = 640.0f;
-    float prac_y = 720.0f;
+    float prac_x = 75.0f;
+    float prac_y = win_h > 200.0f ? (win_h * 0.635f) : 720.0f;
     if (prac_ss) {
-        void **svt = *(void ***)prac_ss;
-        void *pc = ((void *(*)(void *))svt[0xf0 / 8])(prac_ss);
-        if (pc) {
-            float py = *(float *)((uint8_t *)pc + 0x54);
-            if (py > 120.0f && py < 2000.0f) prac_y = py;
-        }
-    } else if (win_h > 200.0f) {
-        prac_y = win_h * 0.64f;
+        float px = *(float *)((uint8_t *)prac_ss + 0x178);
+        float py = *(float *)((uint8_t *)prac_ss + 0x17c);
+        if (px > 10.0f && px < 250.0f) prac_x = px;
+        if (py > 120.0f && py < 2000.0f) prac_y = py;
     }
 
-    float rx = win_w - 84.0f;
+    float rx = win_w - prac_x;
     void *norm = RtBuildDuelOptionAVisual(false);
     void *sel = RtBuildDuelOptionAVisual(true);
     auto fn_item_create = (void *(*)())(yds_va::kCCMenuItemSpriteCreate + g_rt_slide);
@@ -2092,6 +2100,19 @@ static void RtProceedPickerAfterBothReady(void) {
     void *evt = g_picker_pending_evt;
     bool from_bs = g_picker_from_battle_start;
     if (!picker || (!from_bs && !touch && !evt)) return;
+    bool aborted = false;
+    {
+        std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
+        aborted = g_rt_local_ended || !rt_pvp::g_state.active;
+    }
+    if (aborted) {
+        g_picker_from_battle_start = false;
+        g_picker_pending_x1 = g_picker_pending_x2 = g_picker_pending_touch = g_picker_pending_evt = nullptr;
+        auto fn_rel = (void (*)(void *))(yds_va::kRefRelease + g_rt_slide);
+        if (touch) fn_rel(touch);
+        if (evt) fn_rel(evt);
+        return;
+    }
     g_rt_picker_ready_confirmed = true;
     g_picker_from_battle_start = false;
     g_picker_pending_x1 = g_picker_pending_x2 = g_picker_pending_touch = g_picker_pending_evt = nullptr;
@@ -3085,10 +3106,22 @@ static void RtCheckPendingRemoteWin(void *scene) {
     void *bmgr = pbmgr ? *pbmgr : nullptr;
     if (!bmgr) return;
     void *cur_state = *(void **)((uint8_t *)bmgr + 0x60);
-    int32_t bstate = cur_state ? *(int32_t *)((uint8_t *)cur_state + 0x48) : -1;
+    int32_t bstate = -1;
+    {
+        int32_t *pair_ptr = nullptr;
+        auto fn_cur = (void (*)(int32_t **, void *))(yds_va::kDefaultMgrCurStateKey + g_rt_slide);
+        fn_cur(&pair_ptr, bmgr);
+        if (pair_ptr) {
+            bstate = pair_ptr[0];
+            ((void (*)(void *))(yds_va::kOperatorDelete + g_rt_slide))(pair_ptr);
+        } else if (cur_state) {
+            bstate = *(int32_t *)((uint8_t *)cur_state + 0x48);
+        }
+    }
     if (bstate == 0 || bstate == 1 || bstate == 6 || bstate == 7 ||
-        bstate == 0x29 || bstate == 0x4e20 || bstate == 0x4e21 || bstate == 0x4e22 ||
-        bstate == 0x4e2a || bstate == 0x4e2b || bstate == 0x2718 || bstate == -1) {
+        bstate == 0x29 || bstate == 0x4e20 ||
+        bstate == 0x4e2a || bstate == 0x4e2b || bstate == 0x4e2c ||
+        bstate == 0x2718 || bstate == -1) {
         return;
     }
     {
@@ -3120,8 +3153,10 @@ static void RtCheckPendingRemoteWin(void *scene) {
     void *res_state = ((void *(*)(void *, int))(yds_va::kDefaultMgrGetState + g_rt_slide))(bmgr, 0x4e2a);
     void *transition = res_state ? *(void **)((uint8_t *)res_state + 0x40) : nullptr;
     if (transition) {
-        void *new_phase = ((void *(*)(void *, int))(yds_va::kPvpCreateMainPhase + g_rt_slide))(transition, 12);
+        // Construct 8-byte ResultMainPhase (vtable = kVtResultMainPhase) matching 0x100e73284
+        void *new_phase = ((void *(*)(size_t))(yds_va::kOperatorNew + g_rt_slide))(8);
         if (new_phase) {
+            *(uintptr_t *)new_phase = yds_va::kVtResultMainPhase + g_rt_slide;
             void *old_phase = *(void **)((uint8_t *)transition + 0x20);
             *(void **)((uint8_t *)transition + 0x20) = new_phase;
             if (old_phase && *(void ***)old_phase) {
@@ -3130,13 +3165,14 @@ static void RtCheckPendingRemoteWin(void *scene) {
             }
         }
     }
-    JLog(@"RT_PVP triggering survivor PVPResultState (0x4e2a) scene=%p bstate=%d res=%d trans=%p res_state=%p",
-         scene, bstate, pending, transition, res_state);
+    JLog(@"RT_PVP triggering survivor PVPResultState (0x4e2a) scene=%p bstate=0x%x res=%d trans=%p res_state=%p lock=%d",
+         scene, bstate, pending, transition, res_state, *(int32_t *)((uint8_t *)bmgr + 0x70));
     if (res_state) {
         if (cur_state && *(void ***)cur_state) {
             void **cvt = *(void ***)cur_state;
             if (cvt[0x30 / 8]) ((void (*)(void *))cvt[0x30 / 8])(cur_state);
         }
+        *(int32_t *)((uint8_t *)bmgr + 0x70) = 0;
         *(void **)((uint8_t *)bmgr + 0x68) = res_state;
         *(int32_t *)((uint8_t *)res_state + 8) = 0;
     }
@@ -3169,11 +3205,17 @@ static void hook_pvp_result_init(void *self) {
             : nullptr;
         if (party_node) {
             void *ppm = *(void **)((uint8_t *)party_node + 0x28);
-            if (ppm) RtSetParamInt(ppm, "dead_party", forced == 2 ? 1 : 0);
+            if (ppm) {
+                RtSetParamInt(ppm, "dead_party", forced == 2 ? 1 : 0);
+                if (forced == 2) RtSetParamInt(ppm, "hp", 0);
+            }
         }
         if (floor_node) {
             void *fpm = *(void **)((uint8_t *)floor_node + 0x28);
-            if (fpm) RtSetParamInt(fpm, "dead_enemy", forced == 1 ? 1 : 0);
+            if (fpm) {
+                RtSetParamInt(fpm, "dead_enemy", forced == 1 ? 1 : 0);
+                if (forced == 1) RtSetParamInt(fpm, "hp", 0);
+            }
         }
     }
     if (g_orig_pvp_result_init) g_orig_pvp_result_init(self);
@@ -3895,10 +3937,10 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
                     std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
                     g_rt_local_ended = true;
                 }
+                [self sendBattleResultAsync:YES winnerId:0];
                 RtClearMatchKeepBrowser();
                 [self refreshTimerPill];
-                [self sendBattleResultAsync:YES winnerId:0];
-                if (hadPicker && g_rt_lobby_browser_mode) {
+                if (hadPicker && g_rt_lobby_browser_mode && !RtIsTransitioning()) {
                     RtPopScene();
                 }
             }]];
