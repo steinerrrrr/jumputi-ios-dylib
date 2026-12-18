@@ -965,6 +965,8 @@ static void RtDismissPickerPreparingOverlay(void *picker) {
     }
 }
 
+static void RtRebuildRivalModelsOnView(void *rival_view);
+
 static void RtPruneRoomFromLobbyCacheOnMain(const std::string &roomCode) {
     if (roomCode.empty()) return;
     std::vector<LobbyCardEntry> removed;
