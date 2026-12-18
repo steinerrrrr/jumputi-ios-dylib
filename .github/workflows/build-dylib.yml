@@ -1,0 +1,40 @@
+name: Build JumputiEN.dylib
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compile JumputiEN.dylib (arm64 iOS)
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          echo "Using iOS SDK: $SDK_PATH"
+          clang++ -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=12.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -install_name "@executable_path/Frameworks/JumputiEN.dylib" \
+            -framework Foundation \
+            -framework UIKit \
+            -framework CoreGraphics \
+            -framework Security \
+            -framework CFNetwork \
+            -lz \
+            -O2 \
+            JumputiEN.mm \
+            -o JumputiEN.dylib
+          file JumputiEN.dylib
+          otool -L JumputiEN.dylib
+
+      - name: Upload JumputiEN.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JumputiEN-dylib
+          path: JumputiEN.dylib
