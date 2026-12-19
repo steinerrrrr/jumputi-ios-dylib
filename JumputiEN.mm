@@ -666,6 +666,28 @@ static id PatchGachaObj(id obj) {
     return obj;
 }
 
+static void SyncSelector18005FromResponse(NSString *urlStr, NSString *body);
+
+static NSString *const kSelector18005DefaultCsv =
+    @"3,5,7,9,11,13,19,25,27,81,83,85,87,89,91,141,151,201,271,273,275,279,281,321,323,331,341,353,381,"
+     "1001,1003,1005,1007,1011,1015,1017,1025,1027,1083,1085,1091,1093,1095,1101,1105,1133,1151,1161,1221,1231,1241,1243,1251,1261,1281,1283,1351,1353,1361,1371,1373,1381,1391,1401,1411,1451,1461,1481,1531,1541,1551,1601,1613,1617,1619,1633,1671,1681,1691,"
+     "2001,2003,2005,2007,2011,2091,2093,2121,2131,2141,2151,2201,3001,4001,4003,4011,4013,4023,4051,4053,4061,4121,5001,5041,6001,7001,7003,7011,7061,7071,7091,7111,7121,8001,8003,8011,8101,8141,9001,"
+     "10001,10011,10031,11001,11011,12001,12011,13001,14001,14003,14011,15001,15011,16001,17001,17011,18001,19001,19011,20001,20003,20061,21001,21003,21011,22001,22011,22041,23001,23003,23011,23061,23071,23081,23101,23131,"
+     "24001,24005,24011,24013,24023,24071,24101,25001,25003,25005,25011,25013,25043,25061,25081,26001,26011,26013,26053,26061,26063,26065,26081,26101,27001,27011,27053,27091,27093,27111,27113,27123,27131,28001,28003,28011,28013,28023,28041,28063,28081,28083,28091,28103,"
+     "29001,29003,29011,29015,29017,29041,29043,30001,30011,30071,31001,31003,31005,31011,31013,31063,31071,31101,31105,31121,31131,31153,31161,31231,31243,31281,31291,31331,31371,31391,31401,31411,31461,31471,31481,"
+     "32001,32011,32071,32081,32101,32111,32131,32141,32171,32191,32193,32221,33001,33005,33011,33031,34001,34011,34041,35001,35011,36001,36003,36005,36009,36011,36013,36071,36075,36081,36083,36151,36171,"
+     "37001,37003,37005,37007,37011,37013,37015,37063,37081,37083,37091,37111,37121,37181,37191,37231,38001,38003,38005,38009,38011,38015,38025,38071,38075,38091,38093,38101,38111,38115,38117,38211,38221,38223,38231,38291,"
+     "39001,39003,39061,39101,40001,40003,40031,40051,40081,40101,40171,40181,41001,41003,41005,41007,41051,41053,41061,41091,41093,41101,41111,41161,41181,41185,41195,41201,41211,41241,41251,41261,41291,41301,42001,"
+     "43001,43003,43005,43007,43015,43019,43023,43025,43031,43033,43051,43061,43063,43073,43081,43083,43091,43093,43095,43121,43131,43163,43165,43171,43173,43181,43211,43231,43233,43243,43251,43253,43293,43301,43331,43371,43441,45001,46021,46041,"
+     "47001,47003,47005,47015,47023,47025,47027,47033,47071,47073,47081,47085,47089,47101,47111,47131,47133,47141,47151,47221,47223,47251,47275,47277,47281,47283,47291,47311,47321,47331,47341,47401,47461,47463,47471,47491,47501,"
+     "48001,48003,48041,48071,49001,50001,50023,50031,50071,50081,50091,50121,50131,50171,50181,50191,50201,51001,51021,52001,52011,52031,53001,53003,53011,53023,53031,53051,54001,54003,54021,54031,54091,55001,55021,55031,55041,55051,55121,56001,56011,56021,56031,56041,57001,57003,57041,57071,58001,58011,59001,60001,60011,"
+     "61001,61003,61005,61007,61033,61041,62001,62003,62011,62013,62051,62071,62081,62091,62131,63001,63003,63005,63013,63021,63033,63051,63053,63061,63063,63067,63081,63083,63151,63171,64001,64031,64041,64063,64081,65001,65013,65031,65061,66001,66031,66051,66071,66111,"
+     "67001,67003,67005,67011,67013,67041,67043,67071,67081,67083,67091,67141,67161,67171,67211,67241,67251,67261,67321,67331,68001,69001,69003,70001,71001,72001,74001,74031,75001,75011,76001,76011,76031,76041,76051,77001,77021,78001,80001,83001,84001,85001,91001,91021,93001,95001,96001,97001,97011,98001,98021,98041,98051,98071,99001,"
+     "100001,100021,100031,100041,101001,101003,101021,101041,101043,101051,101063,101081,101085,101093,101101,101103,101121,101123,101131,101133,101141,101143,101181,101231,101241,101243,101245,101271,101301,101341,101371,"
+     "102001,102003,102011,102021,102061,102071,102121,102131,102151,102161,102171,103001,104001,104003,104031,104041,104051,105001,105003,105021,105041,105061,106001,106031,106041,106071,108001,109001,109011,109013,109021,109031,109041,110001,110003,110031,110041,110051,112011,112031,112041,112051,"
+     "115001,116001,117001,118001,118021,119001,120001,121001,123001,124001,125001,126001,127001,129001,130001,130011,130021,130031,131001,301021,301051,301071,301101,301121,"
+     "800001,800011,800021,800031,800041,800051,800061,800071,800081,800091,800111,800121,800131,800141,800151,800161,800171,800181,800191,800201,800211,800221,800241,800251,800261,800271,800281,801011,801021,801041,801051,801061";
+
 static NSString *PatchGachaListBody(NSString *body) {
     NSRange valMarker = [body rangeOfString:@",\"value\":"];
     NSRange trlMarker = [body rangeOfString:@",\"resource_update_required\":"];
@@ -683,6 +705,63 @@ static NSString *PatchGachaListBody(NSString *body) {
     if (!newPayload) return body;
     NSString *updated = [body stringByReplacingCharactersInRange:NSMakeRange(pStart, trlMarker.location - pStart) withString:newPayload];
     return ResignEnvelopeKey(updated);
+}
+
+static void SyncSelector18005FromResponse(NSString *urlStr, NSString *body) {
+    if (!body) return;
+    NSRange valMarker = [body rangeOfString:@",\"value\":"];
+    NSRange trlMarker = [body rangeOfString:@",\"resource_update_required\":"];
+    if (valMarker.location == NSNotFound || trlMarker.location == NSNotFound || trlMarker.location <= NSMaxRange(valMarker)) return;
+    NSUInteger pStart = NSMaxRange(valMarker);
+    NSString *payload = [body substringWithRange:NSMakeRange(pStart, trlMarker.location - pStart)];
+    NSDictionary *val = [NSJSONSerialization JSONObjectWithData:[payload dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    if (![val isKindOfClass:[NSDictionary class]]) return;
+    if (![val[@"private_selection_pool"] boolValue]) return;
+    NSDictionary *rare5 = val[@"rare5"];
+    NSArray *objs = [rare5 isKindOfClass:[NSDictionary class]] ? rare5[@"objects"] : nil;
+    if (![objs isKindOfClass:[NSArray class]] || objs.count < 200) return;
+    NSMutableArray<NSString *> *idStrs = [NSMutableArray arrayWithCapacity:objs.count];
+    for (id item in objs) {
+        if (![item isKindOfClass:[NSDictionary class]]) continue;
+        NSString *t = item[@"type"];
+        if (t && ![t isEqualToString:@"character"]) continue;
+        NSInteger cid = [item[@"id"] respondsToSelector:@selector(integerValue)] ? [item[@"id"] integerValue] : 0;
+        if (cid > 0) [idStrs addObject:[NSString stringWithFormat:@"%ld", (long)cid]];
+    }
+    if (idStrs.count < 200) return;
+    NSString *csv = [idStrs componentsJoinedByString:@","];
+    NSString *prev = [NSUserDefaults.standardUserDefaults stringForKey:@"JumputiSelector18005Ids"];
+    if ([prev isEqualToString:csv]) return;
+    [NSUserDefaults.standardUserDefaults setObject:csv forKey:@"JumputiSelector18005Ids"];
+    JLog(@"SELECTOR_18005_CACHED %lu IDs from %@", (unsigned long)idStrs.count, urlStr);
+    void *db = gMstAttachedDb;
+    if (!db) return;
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    typedef int (*prep_fn)(void *, const char *, int, void **, const char **);
+    typedef int (*step_fn)(void *);
+    typedef int (*fin_fn)(void *);
+    prep_fn p_prep = (prep_fn)((uintptr_t)0x100347c6c + (uintptr_t)slide);
+    step_fn p_step = (step_fn)((uintptr_t)0x100342a94 + (uintptr_t)slide);
+    fin_fn p_fin = (fin_fn)((uintptr_t)0x10034108c + (uintptr_t)slide);
+    auto execSql = ^int(const char *q) {
+        void *st = NULL;
+        int pr = p_prep(db, q, -1, &st, NULL);
+        if (pr == 0 && st) { int sr = p_step(st); p_fin(st); return sr; }
+        return pr;
+    };
+    execSql("BEGIN");
+    execSql("DELETE FROM mst.select_gacha_characters WHERE gacha_id = 18005");
+    for (NSUInteger i = 0; i < idStrs.count; i += 80) {
+        NSMutableString *ins = [NSMutableString stringWithString:@"INSERT OR IGNORE INTO mst.select_gacha_characters (gacha_id, character_id) VALUES "];
+        NSUInteger end = MIN(i + 80, idStrs.count);
+        for (NSUInteger j = i; j < end; j++) {
+            if (j > i) [ins appendString:@","];
+            [ins appendFormat:@"(18005,%@)", idStrs[j]];
+        }
+        execSql(ins.UTF8String);
+    }
+    execSql("COMMIT");
+    JLog(@"SELECTOR_18005_LIVE_SYNC updated mst.select_gacha_characters (%lu rows)", (unsigned long)idStrs.count);
 }
 
 static void ClearStaleResumeStashOnStatusZero(void) {
@@ -875,6 +954,9 @@ static NSData *PatchResponseData(NSString *urlStr, NSData *data) {
         NSString *body = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
         if (body) {
             body = PatchGachaListBody(body);
+            if ([urlStr containsString:@"/gacha/character_list"]) {
+                SyncSelector18005FromResponse(urlStr, body);
+            }
             if ([body containsString:@"\"code\":2003"] && ([body containsString:@"GACHA_UNIT_LIMIT"] || [body containsString:@"UNIT_FOLDER_FULL"])) {
                 body = [body stringByReplacingOccurrencesOfString:@"\"code\":2003" withString:@"\"code\":3903"];
                 body = ResignEnvelopeKey(body);
@@ -2210,6 +2292,46 @@ static void AttachMasterDbIfReady(BOOL forceCheck) {
                 gLogbookGatedDb = db;
             }
             JLog(@"LOGBOOK_R1_GATE db=%p rcs=%d,%d,%d,%d", db, rcs[0], rcs[1], rcs[2], rcs[3]);
+        }
+        // Sync Gathering Festival Character Choice (gacha_id=18005) selector pool into mst.select_gacha_characters
+        // from cached server /gacha/character_list IDs (or the 695-unit private_special_pools.json default on first boot).
+        static void *gSelectorSyncedDb = NULL;
+        if (gSelectorSyncedDb != db) {
+            NSString *csv = [NSUserDefaults.standardUserDefaults stringForKey:@"JumputiSelector18005Ids"];
+            if (csv.length < 20) csv = kSelector18005DefaultCsv;
+            NSArray<NSString *> *parts = [csv componentsSeparatedByString:@","];
+            if (parts.count >= 100) {
+                auto execSql = ^int(const char *q) {
+                    void *st = NULL;
+                    int pr = p_prep(db, q, -1, &st, NULL);
+                    if (pr == 0 && st) {
+                        int sr = p_step(st);
+                        p_fin(st);
+                        return sr;
+                    }
+                    return pr;
+                };
+                execSql("BEGIN");
+                int drc = execSql("DELETE FROM mst.select_gacha_characters WHERE gacha_id = 18005");
+                int inserted = 0;
+                for (NSUInteger i = 0; i < parts.count; i += 80) {
+                    NSMutableString *ins = [NSMutableString stringWithString:@"INSERT OR IGNORE INTO mst.select_gacha_characters (gacha_id, character_id) VALUES "];
+                    NSUInteger end = MIN(i + 80, parts.count);
+                    BOOL first = YES;
+                    for (NSUInteger j = i; j < end; j++) {
+                        NSInteger cid = parts[j].integerValue;
+                        if (cid <= 0) continue;
+                        if (!first) [ins appendString:@","];
+                        [ins appendFormat:@"(18005,%ld)", (long)cid];
+                        first = NO;
+                        inserted++;
+                    }
+                    if (!first) execSql(ins.UTF8String);
+                }
+                int crc = execSql("COMMIT");
+                if (drc == 101 && crc == 101) gSelectorSyncedDb = db;
+                JLog(@"SELECTOR_18005_SYNC db=%p count=%d drc=%d crc=%d", db, inserted, drc, crc);
+            }
         }
     }
 
