@@ -19,6 +19,8 @@
 #import <pthread.h>
 #import <signal.h>
 #import <unistd.h>
+#include <dlfcn.h>
+#include <sys/utsname.h>
 #import "fishhook_mini.h"
 #include "auto_team_filters_v5.cpp"
 #include "auto_team_mono.h"
@@ -244,9 +246,31 @@ static void CaptureAccessTokenFromString(NSString *s) {
     }
 }
 static NSMutableArray<NSString *> *gLogLines = nil;
+static NSMutableArray<NSString *> *gErrorLines = nil;
+static NSString *gLastCrashSnapshot = nil;
 static dispatch_queue_t gLogQueue = nil;
 static UIWindow *gLogWindow = nil;
 static CFAbsoluteTime gLogStartTs = 0;
+
+static BOOL IsDiagnosticErrorLine(NSString *msg) {
+    if (!msg || msg.length == 0) return NO;
+    NSString *u = msg.uppercaseString;
+    static NSArray<NSString *> *kErrTokens = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        kErrTokens = @[
+            @"ERROR", @"FAIL", @"CRASH", @"EXCEPTION", @"BLOCKED ",
+            @"DESYNC", @"MISMATCH", @"TIMEOUT", @"TIMED OUT",
+            @"NO SUCH TABLE", @"SIGSEGV", @"SIGABRT", @"SIGBUS", @"SIGILL", @"SIGTRAP",
+            @"HTTP 4", @"HTTP 5", @"STATUS=4", @"STATUS=5", @"CODE=4", @"CODE=5",
+            @"EXC_BAD_ACCESS", @"PANIC", @"MISSING ", @"CORRUPT", @"ABORT"
+        ];
+    });
+    for (NSString *tok in kErrTokens) {
+        if ([u containsString:tok]) return YES;
+    }
+    return NO;
+}
 
 static void JLog(NSString *fmt, ...) {
     if (gLogStartTs == 0) gLogStartTs = CFAbsoluteTimeGetCurrent();
@@ -267,16 +291,25 @@ static void JLog(NSString *fmt, ...) {
             [sSeenNelo addObject:msg];
         }
     }
+    BOOL isErr = IsDiagnosticErrorLine(raw);
     dispatch_async(gLogQueue, ^{
         if (!gLogLines) gLogLines = [NSMutableArray array];
+        if (!gErrorLines) gErrorLines = [NSMutableArray array];
         [gLogLines addObject:msg];
-        if (gLogLines.count > 400) {
+        if (gLogLines.count > 2000) {
             [gLogLines removeObjectAtIndex:0];
+        }
+        if (isErr) {
+            [gErrorLines addObject:msg];
+            if (gErrorLines.count > 120) {
+                [gErrorLines removeObjectAtIndex:0];
+            }
         }
         NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
         if (paths.count > 0) {
             NSString *logPath = [paths[0] stringByAppendingPathComponent:@"jumputi_http.log"];
             static BOOL sRotatedPrev = NO;
+            static CFAbsoluteTime sLastFlush = 0;
             if (!sRotatedPrev) {
                 sRotatedPrev = YES;
                 NSFileManager *fm = [NSFileManager defaultManager];
@@ -286,8 +319,12 @@ static void JLog(NSString *fmt, ...) {
                     [fm moveItemAtPath:logPath toPath:prevPath error:nil];
                 }
             }
-            NSString *joined = [gLogLines componentsJoinedByString:@"\n"];
-            [joined writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            CFAbsoluteTime now = CFAbsoluteTimeGetCurrent();
+            if (isErr || sLastFlush == 0 || (now - sLastFlush) >= 0.25 || gLogLines.count <= 20) {
+                sLastFlush = now;
+                NSString *joined = [gLogLines componentsJoinedByString:@"\n"];
+                [joined writeToFile:logPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+            }
         }
     });
 }
@@ -2539,8 +2576,9 @@ static void SwizzleClass(Class cls, SEL sel, IMP newImp, IMP *outOrig) {
     *outOrig = method_setImplementation(m, newImp);
 }
 
-static void SignalHandler(int sig);
+static void SignalHandler(int sig, siginfo_t *info, void *ctx);
 static void UncaughtExceptionHandler(NSException *ex);
+static void InstallCrashHandlers(void);
 
 // --- Dedicated top-level UIWindow for LOG button ---
 @interface JumputiPassThroughWindow : UIWindow
@@ -5032,12 +5070,7 @@ static void CheckIosAppUpdateInGame(void) {
         [JumputiRtPvpHud installInWindow:win];
 
         // Re-install after NeloInit so Nelo doesn't swallow our crash report
-        NSSetUncaughtExceptionHandler(&UncaughtExceptionHandler);
-        signal(SIGABRT, SignalHandler);
-        signal(SIGSEGV, SignalHandler);
-        signal(SIGBUS, SignalHandler);
-        signal(SIGILL, SignalHandler);
-        signal(SIGTRAP, SignalHandler);
+        InstallCrashHandlers();
 
         CheckIosAppUpdateInGame();
     });
@@ -5070,26 +5103,108 @@ static void CheckIosAppUpdateInGame(void) {
     [vc presentViewController:modal animated:YES completion:nil];
 }
 
-+ (void)showLogs {
-    __block NSString *text = JSTR(@"HTTPログはまだありません。", @"No HTTP logs yet.");
+static NSString *BuildDiagnosticReport(BOOL previewOnly) {
+    NSMutableArray<NSString *> *curLines = [NSMutableArray array];
+    NSMutableArray<NSString *> *errLines = [NSMutableArray array];
     dispatch_sync(gLogQueue, ^{
-        if (gLogLines.count > 0) {
-            text = [gLogLines componentsJoinedByString:@"\n"];
-        }
+        if (gLogLines.count > 0) [curLines addObjectsFromArray:gLogLines];
+        if (gErrorLines.count > 0) [errLines addObjectsFromArray:gErrorLines];
     });
+
+    NSMutableString *out = [NSMutableString string];
+    // 1. Metadata header
+    struct utsname u;
+    memset(&u, 0, sizeof(u));
+    uname(&u);
+    NSString *model = u.machine[0] ? [NSString stringWithUTF8String:u.machine] : @"unknown";
+    NSString *iosVer = UIDevice.currentDevice.systemVersion ?: @"?";
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSString *dispVer = info[@"JumputiDisplayVersion"] ?: @"Beta v0.1";
+    NSString *lang = JumputiIsJapaneseMode() ? @"ja" : @"en";
+    NSString *origin = EffectiveGameOrigin() ?: @"?";
+    intptr_t slide = _dyld_get_image_vmaddr_slide(0);
+    unsigned long long freeMB = 0;
+    NSDictionary *fs = [[NSFileManager defaultManager] attributesOfFileSystemForPath:NSHomeDirectory() error:nil];
+    if (fs[NSFileSystemFreeSize]) freeMB = [fs[NSFileSystemFreeSize] unsignedLongLongValue] / (1024ULL * 1024ULL);
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+    df.dateFormat = @"yyyy-MM-dd HH:mm:ss 'UTC'";
+    [out appendFormat:@"=== JUMPUTI iOS DIAGNOSTIC REPORT ===\n"
+                       "time=%@ | ver=%@ | lang=%@ | rtpvp=%d | origin=%@\n"
+                       "device=%@ | iOS=%@ | free=%lluMB | slide=0x%lx | pid=%lld\n"
+                       "lines=%lu | errors=%lu\n",
+                      [df stringFromDate:[NSDate date]], dispVer, lang, RtPvpEnabled() ? 1 : 0, origin,
+                      model, iosVer, freeMB, (unsigned long)slide, (long long)gLocalPlayerId,
+                      (unsigned long)curLines.count, (unsigned long)errLines.count];
+
+    // 2. Last crash report (captured on boot or live in last_crash.txt)
+    NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+    NSString *crashTxt = gLastCrashSnapshot;
+    if ((!crashTxt || crashTxt.length == 0) && paths.count > 0) {
+        NSString *crashPath = [paths[0] stringByAppendingPathComponent:@"last_crash.txt"];
+        crashTxt = [NSString stringWithContentsOfFile:crashPath encoding:NSUTF8StringEncoding error:nil];
+    }
+    if (crashTxt.length > 0) {
+        if (crashTxt.length > 4096) crashTxt = [crashTxt substringFromIndex:crashTxt.length - 4096];
+        [out appendFormat:@"\n=== LAST CRASH ===\n%@\n", [crashTxt stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]];
+    }
+
+    // 3. Sticky error summary (never evicted by noisy normal logs)
+    if (errLines.count > 0) {
+        NSUInteger maxErr = previewOnly ? 8 : errLines.count;
+        NSUInteger startErr = (errLines.count > maxErr) ? (errLines.count - maxErr) : 0;
+        [out appendFormat:@"\n=== ERRORS / WARNINGS (%lu) ===\n", (unsigned long)errLines.count];
+        for (NSUInteger i = startErr; i < errLines.count; i++) {
+            [out appendFormat:@"%@\n", errLines[i]];
+        }
+    }
+
+    // 4. Previous session tail (crucial right after a crash!)
+    if (!previewOnly && paths.count > 0) {
+        NSString *prevPath = [paths[0] stringByAppendingPathComponent:@"jumputi_http_prev.log"];
+        NSString *prevTxt = [NSString stringWithContentsOfFile:prevPath encoding:NSUTF8StringEncoding error:nil];
+        if (prevTxt.length > 0) {
+            NSArray<NSString *> *prevLines = [prevTxt componentsSeparatedByString:@"\n"];
+            NSUInteger startP = (prevLines.count > 120) ? (prevLines.count - 120) : 0;
+            [out appendFormat:@"\n=== PREVIOUS SESSION TAIL (%lu/%lu lines) ===\n",
+                              (unsigned long)(prevLines.count - startP), (unsigned long)prevLines.count];
+            for (NSUInteger i = startP; i < prevLines.count; i++) {
+                [out appendFormat:@"%@\n", prevLines[i]];
+            }
+        }
+    }
+
+    // 5. Current session log (tail in alert preview, full up to 2000 lines for Copy/Export)
+    NSUInteger startC = 0;
+    if (previewOnly && curLines.count > 35) startC = curLines.count - 35;
+    [out appendFormat:@"\n=== CURRENT SESSION (%lu/%lu lines) ===\n",
+                      (unsigned long)(curLines.count - startC), (unsigned long)curLines.count];
+    if (curLines.count == 0) {
+        [out appendString:@"(No logs yet)\n"];
+    } else {
+        for (NSUInteger i = startC; i < curLines.count; i++) {
+            [out appendFormat:@"%@\n", curLines[i]];
+        }
+    }
+    return out;
+}
+
++ (void)showLogs {
+    NSString *preview = BuildDiagnosticReport(YES);
     UIViewController *vc = gLogWindow.rootViewController;
     while (vc.presentedViewController) vc = vc.presentedViewController;
     if (!vc) return;
 
-    UIAlertController *ac = [UIAlertController alertControllerWithTitle:JSTR(@"Jumputi HTTP ログ", @"JumputiEN HTTP Log")
-                                                                   message:text
+    UIAlertController *ac = [UIAlertController alertControllerWithTitle:JSTR(@"Jumputi 診断ログ", @"JumputiEN Diagnostic Log")
+                                                                   message:preview
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"コピー", @"Copy") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        UIPasteboard.generalPasteboard.string = text;
+    [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"全文コピー", @"Copy Full") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        UIPasteboard.generalPasteboard.string = BuildDiagnosticReport(NO);
     }]];
     [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"出力 (.txt)", @"Export (.txt)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"jumputi_ios_log.txt"];
-        [text writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSString *fullText = BuildDiagnosticReport(NO);
+        NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"jumputi_ios_diagnostic.txt"];
+        [fullText writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSURL *fileUrl = [NSURL fileURLWithPath:path];
         UIActivityViewController *share = [[UIActivityViewController alloc] initWithActivityItems:@[fileUrl] applicationActivities:nil];
         if (share.popoverPresentationController) {
@@ -5820,14 +5935,36 @@ static void WriteCrashSync(NSString *msg) {
     if (p) [msg writeToFile:p atomically:YES encoding:NSUTF8StringEncoding error:nil];
 }
 
-static void SignalHandler(int sig) {
-    void *frames[16];
-    int n = backtrace(frames, 16);
+static void SignalHandler(int sig, siginfo_t *info, void *ctx) {
+    void *frames[24];
+    int n = backtrace(frames, 24);
     intptr_t slide = _dyld_get_image_vmaddr_slide(0);
-    char buf[512];
-    int pos = snprintf(buf, sizeof(buf), "CRASH_SIGNAL=%d slide=0x%lx bt=", sig, (unsigned long)slide);
-    for (int i = 0; i < n && pos < (int)sizeof(buf) - 24; i++) {
-        pos += snprintf(buf + pos, sizeof(buf) - pos, "0x%lx ", (unsigned long)((uintptr_t)frames[i] - (uintptr_t)slide));
+    uintptr_t fault = info ? (uintptr_t)info->si_addr : 0;
+    int code = info ? info->si_code : 0;
+    char buf[2048];
+    int pos = snprintf(buf, sizeof(buf),
+                       "CRASH_SIGNAL=%d code=%d fault=0x%lx slide=0x%lx t=%ld\n",
+                       sig, code, (unsigned long)fault, (unsigned long)slide, (long)time(NULL));
+    for (int i = 0; i < n && pos < (int)sizeof(buf) - 128; i++) {
+        Dl_info di;
+        memset(&di, 0, sizeof(di));
+        if (dladdr(frames[i], &di) && di.dli_fname) {
+            const char *base = strrchr(di.dli_fname, '/');
+            base = base ? base + 1 : di.dli_fname;
+            uintptr_t rel = (uintptr_t)frames[i] - (uintptr_t)di.dli_fbase;
+            const char *sym = di.dli_sname ? di.dli_sname : "";
+            uintptr_t symOff = di.dli_saddr ? ((uintptr_t)frames[i] - (uintptr_t)di.dli_saddr) : 0;
+            if (sym[0]) {
+                pos += snprintf(buf + pos, sizeof(buf) - pos, "  #%02d %s+0x%lx (%s+0x%lx)\n",
+                                i, base, (unsigned long)rel, sym, (unsigned long)symOff);
+            } else {
+                pos += snprintf(buf + pos, sizeof(buf) - pos, "  #%02d %s+0x%lx\n",
+                                i, base, (unsigned long)rel);
+            }
+        } else {
+            pos += snprintf(buf + pos, sizeof(buf) - pos, "  #%02d YDS+0x%lx\n",
+                            i, (unsigned long)((uintptr_t)frames[i] - (uintptr_t)slide));
+        }
     }
     NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
     if (paths.count > 0) {
@@ -5837,6 +5974,20 @@ static void SignalHandler(int sig) {
     }
     signal(sig, SIG_DFL);
     raise(sig);
+}
+
+static void InstallCrashHandlers(void) {
+    NSSetUncaughtExceptionHandler(&UncaughtExceptionHandler);
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = SignalHandler;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGABRT, &sa, NULL);
+    sigaction(SIGSEGV, &sa, NULL);
+    sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);
+    sigaction(SIGTRAP, &sa, NULL);
 }
 
 static void AtExitHandler(void) {
@@ -6975,16 +7126,12 @@ static void JumputiENInit(void) {
     [ud synchronize];
     NSString *prevCrash = CrashLogPath() ? [NSString stringWithContentsOfFile:CrashLogPath() encoding:NSUTF8StringEncoding error:nil] : nil;
     if (prevCrash.length > 0) {
+        gLastCrashSnapshot = [prevCrash copy];
         JLog(@"PREV_CRASH: %@", prevCrash);
         [[NSFileManager defaultManager] removeItemAtPath:CrashLogPath() error:nil];
     }
-    NSSetUncaughtExceptionHandler(&UncaughtExceptionHandler);
+    InstallCrashHandlers();
     atexit(AtExitHandler);
-    signal(SIGABRT, SignalHandler);
-    signal(SIGSEGV, SignalHandler);
-    signal(SIGBUS, SignalHandler);
-    signal(SIGILL, SignalHandler);
-    signal(SIGTRAP, SignalHandler);
     InstallExitHooks();
 
     [[NSUserDefaults standardUserDefaults] setObject:@[@"ja"] forKey:@"AppleLanguages"];
@@ -7045,12 +7192,7 @@ static void JumputiENInit(void) {
     JLog(@"JumputiEN v0.74 initialized (bundle=%@ rtpvp=%d)", NSBundle.mainBundle.bundleIdentifier, RtPvpEnabled() ? 1 : 0);
     for (int delaySec : {2, 5, 12}) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)delaySec * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-            signal(SIGABRT, SignalHandler);
-            signal(SIGSEGV, SignalHandler);
-            signal(SIGBUS, SignalHandler);
-            signal(SIGILL, SignalHandler);
-            signal(SIGTRAP, SignalHandler);
-            NSSetUncaughtExceptionHandler(&UncaughtExceptionHandler);
+            InstallCrashHandlers();
         });
     }
     [JumputiLogOverlay install];
