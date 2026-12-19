@@ -5498,7 +5498,7 @@ static UIImage *TealCheckImage(BOOL checked) {
         [tick addLineToPoint:CGPointMake(15.2, 6.4)];
         tick.lineWidth = 2.3;
         tick.lineCapStyle = kCGLineCapRound;
-        tick.lineJoinStyle = kCGLineJoinStyleRound;
+        tick.lineJoinStyle = kCGLineJoinRound;
         [[UIColor colorWithRed:0x0F/255.0 green:0x17/255.0 blue:0x2A/255.0 alpha:1.0] setStroke];
         [tick stroke];
     } else {
