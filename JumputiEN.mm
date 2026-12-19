@@ -4915,13 +4915,15 @@ static UIButton *gAccountPill = nil;
         ? [NSString stringWithFormat:@"%@ (%@)", JumputiIsJapaneseMode() ? @"アセット" : @"Assets", [gAssetsPill titleForState:UIControlStateNormal]]
         : (JumputiIsJapaneseMode() ? @"アセット" : @"Assets");
     NSString *coopTitle = gCoopPill ? [gCoopPill titleForState:UIControlStateNormal] : (JumputiIsJapaneseMode() ? @"マルチ" : @"CO-OP");
-    NSString *repTitle = gArPill
-        ? [NSString stringWithFormat:@"%@ (%@)", JumputiIsJapaneseMode() ? @"オート周回" : @"Auto Repeat", [gArPill titleForState:UIControlStateNormal]]
+    NSString *repState = gArPill ? [gArPill titleForState:UIControlStateNormal] : nil;
+    if ([repState hasPrefix:@"REPEAT: "]) repState = [repState substringFromIndex:8];
+    NSString *repTitle = repState.length > 0
+        ? [NSString stringWithFormat:@"%@ (%@)", JumputiIsJapaneseMode() ? @"オート周回" : @"Auto Repeat", repState]
         : (JumputiIsJapaneseMode() ? @"オート周回" : @"Auto Repeat");
 
     NSMutableArray *items = [@[
-        @{@"title": JSTR(@"ログ", @"LOG"), @"color": [UIColor colorWithRed:0.96 green:0.79 blue:0.33 alpha:1.0], @"tag": @0},
-        @{@"title": JumputiIsJapaneseMode() ? @"アカウント" : @"Account", @"color": [UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:1.0], @"tag": @1},
+        @{@"title": JSTR(@"ログ", @"Logs"), @"color": [UIColor colorWithRed:0.96 green:0.79 blue:0.33 alpha:1.0], @"tag": @0},
+        @{@"title": JumputiIsJapaneseMode() ? @"アカウントと端末" : @"Account & Devices", @"color": [UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:1.0], @"tag": @1},
         @{@"title": assetsTitle, @"color": [UIColor colorWithRed:0x38/255.0 green:0xBD/255.0 blue:0xF8/255.0 alpha:1.0], @"tag": @2},
         @{@"title": JumputiIsJapaneseMode() ? @"所持一覧" : @"Inventory", @"color": [UIColor colorWithRed:0x38/255.0 green:0xBD/255.0 blue:0xF8/255.0 alpha:1.0], @"tag": @3},
         @{@"title": coopTitle, @"color": [UIColor colorWithRed:0xE2/255.0 green:0xE8/255.0 blue:0xF0/255.0 alpha:1.0], @"tag": @4},
