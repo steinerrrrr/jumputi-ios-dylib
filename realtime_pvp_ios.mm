@@ -1148,6 +1148,10 @@ static bool RtLaunchTeamPicker(void) {
 }
 
 static void RtPushLobbyBrowserOnMain(void) {
+    if (g_active_rival_view && g_rt_lobby_browser_mode) {
+        JLog(@"RT_PVP skipping duplicate Lobby Browser push (existing=%p)", g_active_rival_view);
+        return;
+    }
     void **pv = (void **)((yds_va::kOperatorNew + g_rt_slide));
     auto fn_new = (void *(*)(size_t))pv;
     auto fn_ret = (void (*)(void *))(yds_va::kRefRetain + g_rt_slide);
@@ -4178,10 +4182,23 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
     });
 }
 
+static std::atomic<bool> g_rt_lobby_open_in_flight{false};
+
 + (void)openLobbyBrowserFromNative {
+    if (g_active_rival_view && g_rt_lobby_browser_mode) {
+        JLog(@"RT_PVP openLobbyBrowser ignored (already open %p)", g_active_rival_view);
+        return;
+    }
+    bool expected = false;
+    if (!g_rt_lobby_open_in_flight.compare_exchange_strong(expected, true)) {
+        JLog(@"RT_PVP openLobbyBrowser ignored (in-flight)");
+        return;
+    }
     dispatch_async(RtLobbyNetQueue(), ^{
         [self refreshLobbyBrowserSyncAndUpdate];
         dispatch_async(dispatch_get_main_queue(), ^{
+            g_rt_lobby_open_in_flight.store(false);
+            if (g_active_rival_view && g_rt_lobby_browser_mode) return;
             if (!g_active_pvp_top_view) {
                 // If user tapped RT-PvP from Menu Pill before visiting Duel, push PvPTopView first
                 void *(*fn_top_create)() = (void *(*)())(0x100b839f0 + g_rt_slide);
