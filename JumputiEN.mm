@@ -666,6 +666,7 @@ static id PatchGachaObj(id obj) {
     return obj;
 }
 
+static void *gMstAttachedDb = NULL;
 static void SyncSelector18005FromResponse(NSString *urlStr, NSString *body);
 
 static NSString *const kSelector18005DefaultCsv =
@@ -1569,7 +1570,6 @@ static NSString *EnsureCdnAsset(NSString *rawPath) {
 
 typedef std::string (*fullPath_fn)(void *, const std::string &);
 typedef bool (*isFileExist_fn)(void *, const std::string &);
-static void *gMstAttachedDb = NULL;
 static void AttachMasterDbIfReady(BOOL forceCheck = NO);
 static fullPath_fn orig_fullPathForFilename = NULL;
 static isFileExist_fn orig_isFileExist = NULL;
