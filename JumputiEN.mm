@@ -3754,6 +3754,42 @@ static __weak JumputiInventoryModalVC *gInvModal = nil;
         if (q.length > 0 && ![name.lowercaseString containsString:q] && ![sum.lowercaseString containsString:q]) continue;
         [matches addObject:@(idx)];
     }
+    auto unitFav = ^BOOL(NSDictionary *u) {
+        return ([u[@"favorite"] respondsToSelector:@selector(boolValue)] && [u[@"favorite"] boolValue]) ||
+               ([u[@"is_favorite"] respondsToSelector:@selector(boolValue)] && [u[@"is_favorite"] boolValue]);
+    };
+    auto unitNo = ^NSInteger(NSDictionary *u) {
+        if ([u[@"folder_unit_no"] respondsToSelector:@selector(integerValue)]) return [u[@"folder_unit_no"] integerValue];
+        if ([u[@"unit_no"] respondsToSelector:@selector(integerValue)]) return [u[@"unit_no"] integerValue];
+        NSString *sum = [u[@"summary"] isKindOfClass:[NSString class]] ? u[@"summary"] : @"";
+        NSRange r = [sum rangeOfString:@"#"];
+        if (r.location != NSNotFound) return [[sum substringFromIndex:r.location + 1] integerValue];
+        return 0;
+    };
+    auto unitLv = ^NSInteger(NSDictionary *u) {
+        if ([u[@"level"] respondsToSelector:@selector(integerValue)]) return [u[@"level"] integerValue];
+        if ([u[@"character_level"] respondsToSelector:@selector(integerValue)]) return [u[@"character_level"] integerValue];
+        NSString *sum = [u[@"summary"] isKindOfClass:[NSString class]] ? u[@"summary"] : @"";
+        NSRange r = [sum rangeOfString:@"Lv. "];
+        if (r.location != NSNotFound) return [[sum substringFromIndex:r.location + 4] integerValue];
+        return 0;
+    };
+    NSInteger mode = self.sortMode;
+    NSArray<NSDictionary *> *units = self.units;
+    [matches sortUsingComparator:^NSComparisonResult(NSNumber *a, NSNumber *b) {
+        NSDictionary *ua = units[a.integerValue];
+        NSDictionary *ub = units[b.integerValue];
+        if (mode == 0) { // ★ Favs
+            BOOL fa = unitFav(ua), fb = unitFav(ub);
+            if (fa != fb) return fa ? NSOrderedAscending : NSOrderedDescending;
+        } else if (mode == 2) { // Level (highest first)
+            NSInteger la = unitLv(ua), lb = unitLv(ub);
+            if (la != lb) return (la > lb) ? NSOrderedAscending : NSOrderedDescending;
+        }
+        NSInteger na = unitNo(ua), nb = unitNo(ub);
+        if (na != nb) return (na < nb) ? NSOrderedAscending : NSOrderedDescending;
+        return [a compare:b];
+    }];
     NSInteger shown = MIN((NSInteger)matches.count, 120);
     self.countLbl.text = [NSString stringWithFormat:@"Showing %ld of %lu matching units (%lu total owned)",
         (long)shown, (unsigned long)matches.count, (unsigned long)self.units.count];
