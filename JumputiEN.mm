@@ -7134,7 +7134,8 @@ static void JumputiENInit(void) {
     atexit(AtExitHandler);
     InstallExitHooks();
 
-    [[NSUserDefaults standardUserDefaults] setObject:@[@"ja"] forKey:@"AppleLanguages"];
+    NSArray *appLangs = JumputiIsJapaneseMode() ? @[@"ja"] : @[@"en"];
+    [[NSUserDefaults standardUserDefaults] setObject:appLangs forKey:@"AppleLanguages"];
     [[NSUserDefaults standardUserDefaults] synchronize];
 
     StubObjCClass("Liapp");
