@@ -2568,8 +2568,8 @@ static void RtLockSymmetricPvpCoeffs(void *info_model) {
     float old_ehp = *(float *)(r + 0x54);
     float old_uatk = *(float *)(r + 0x58);
     float old_eatk = *(float *)(r + 0x5c);
-    *(float *)(r + 0x50) = 30.0f;  // unit_hp_coefficient
-    *(float *)(r + 0x54) = 30.0f;  // enemy_hp_coefficient
+    *(float *)(r + 0x50) = 8.0f;   // unit_hp_coefficient
+    *(float *)(r + 0x54) = 8.0f;   // enemy_hp_coefficient
     *(float *)(r + 0x58) = 1.0f;   // unit_attack_coefficient
     *(float *)(r + 0x5c) = 1.0f;   // enemy_attack_coefficient
     *(float *)(r + 0x60) = 1.0f;   // unit_heal_coefficient
@@ -2579,7 +2579,7 @@ static void RtLockSymmetricPvpCoeffs(void *info_model) {
     *(float *)(r + 0x78) = 1.3f;   // attribute_good_affinity_rate
     *(float *)(r + 0x7c) = 0.7f;   // attribute_bad_affinity_rate
     *(float *)(r + 0x80) = 2.7f;   // legend_gauge_rate
-    JLog(@"RT_PVP COEFF_LOCK info=%p rule=%p hp=%.2f/%.2f->30/30 atk=%.2f/%.2f->1/1",
+    JLog(@"RT_PVP COEFF_LOCK info=%p rule=%p hp=%.2f/%.2f->8/8 atk=%.2f/%.2f->1/1",
          info_model, rule, old_uhp, old_ehp, old_uatk, old_eatk);
 }
 
@@ -3286,9 +3286,15 @@ static void hook_player_on_data(void *self, const rt_pvp::InputData &data) {
             if (rt_pvp::g_state.local_timed_out_turn == rt_pvp::g_state.turn_number) return;
             int32_t t = data.type();
             if (t == 0x16 || t == 0x17 || t == 0x19 || t == 0x21 || t == 0x26 || t == 0x29) {
-                int32_t s = data.seq();
-                if (s > rt_pvp::g_state.last_sent_seq || t == 0x26) {
-                    rt_pvp::g_state.last_sent_seq = s;
+                int32_t s = data.sender_id();
+                if (t == 0x26 || s > rt_pvp::g_state.last_sent_seq) {
+                    if (s > rt_pvp::g_state.last_sent_seq) {
+                        rt_pvp::g_state.last_sent_seq = s;
+                    }
+                    copy.raw[0x00] = 1;
+                    copy.raw[0x01] = 0;
+                    copy.raw[0x02] = 0;
+                    copy.raw[0x03] = 0;
                     rt_pvp::g_state.streamed_actions_this_turn += 1;
                     rt_pvp::g_state.local_actions.push_back(copy);
                     stream_now = true;
