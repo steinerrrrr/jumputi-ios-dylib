@@ -2149,6 +2149,31 @@ static void AttachMasterDbIfReady(BOOL forceCheck) {
             p_step(uTitleStmt);
             p_fin(uTitleStmt);
         }
+        // Match Android EventRotationConfig.LOGBOOK_R1_IDS strictly for Voyage Log (leaves Event Island untouched).
+        static void *gLogbookGatedDb = NULL;
+        if (gLogbookGatedDb != db) {
+            static const char *kLogbookR1Sql[] = {
+                "UPDATE mst.logbook_group_quest_packages SET end_date = '1970-01-01 00:00:00' WHERE quest_id NOT IN (30029,30072,30128,30129,30147,30153,30154,30206,30209,30210,40005,40042,40049,40058,40061,40062,40063,40064,40127,40128,40149,40204,40205,40207,40232,40270,40273,40274,64001,70035,70036,70119,70144,70145,70201,70202,70250,70251,70252)",
+                "UPDATE mst.logbook_group_quest_packages SET end_date = '2970-01-01 11:59:59' WHERE quest_id IN (30029,30072,30128,30129,30147,30153,30154,30206,30209,30210,40005,40042,40049,40058,40061,40062,40063,40064,40127,40128,40149,40204,40205,40207,40232,40270,40273,40274,64001,70035,70036,70119,70144,70145,70201,70202,70250,70251,70252)",
+                "UPDATE mst.logbook_group_quests SET end_date = '1970-01-01 00:00:00' WHERE logbook_group_quest_id NOT IN (SELECT DISTINCT logbook_group_quest_id FROM mst.logbook_group_quest_packages WHERE quest_id IN (30029,30072,30128,30129,30147,30153,30154,30206,30209,30210,40005,40042,40049,40058,40061,40062,40063,40064,40127,40128,40149,40204,40205,40207,40232,40270,40273,40274,64001,70035,70036,70119,70144,70145,70201,70202,70250,70251,70252))",
+                "UPDATE mst.logbook_group_quests SET end_date = '2970-01-01 11:59:59' WHERE logbook_group_quest_id IN (SELECT DISTINCT logbook_group_quest_id FROM mst.logbook_group_quest_packages WHERE quest_id IN (30029,30072,30128,30129,30147,30153,30154,30206,30209,30210,40005,40042,40049,40058,40061,40062,40063,40064,40127,40128,40149,40204,40205,40207,40232,40270,40273,40274,64001,70035,70036,70119,70144,70145,70201,70202,70250,70251,70252))",
+            };
+            int rcs[4] = {-1, -1, -1, -1};
+            for (int i = 0; i < 4; i++) {
+                void *lbStmt = NULL;
+                int prep = p_prep(db, kLogbookR1Sql[i], -1, &lbStmt, NULL);
+                if (prep == 0 && lbStmt) {
+                    rcs[i] = p_step(lbStmt);
+                    p_fin(lbStmt);
+                } else {
+                    rcs[i] = prep;
+                }
+            }
+            if (rcs[0] == 101 && rcs[1] == 101 && rcs[2] == 101 && rcs[3] == 101) {
+                gLogbookGatedDb = db;
+            }
+            JLog(@"LOGBOOK_R1_GATE db=%p rcs=%d,%d,%d,%d", db, rcs[0], rcs[1], rcs[2], rcs[3]);
+        }
     }
 
     // Verify usr database is attached; if not (e.g. key mismatch from earlier test build), attach fallback usr_en.db
