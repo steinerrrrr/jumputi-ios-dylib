@@ -2786,15 +2786,32 @@ static std::string RtComputePostTurnHash(int32_t turn_no, int32_t cur_side) {
     int host_hp = local_is_host ? my_hp : opp_hp;
     int guest_hp = local_is_host ? opp_hp : my_hp;
     if (turn_no == 1) {
+        int my_max = -1;
+        void **pvtb = *(void ***)party_node;
+        if (pvtb && pvtb[0x40 / 8]) {
+            my_max = ((int (*)(void *))(pvtb[0x40 / 8]))(party_node);
+        }
+        float unit_hp_coeff = ((float (*)())(0x100769db0 + g_rt_slide))();
+        float enemy_hp_coeff = ((float (*)())(0x100769e70 + g_rt_slide))();
+        float unit_atk_coeff = ((float (*)())(0x100769df0 + g_rt_slide))();
+        float enemy_atk_coeff = ((float (*)())(0x100769eb0 + g_rt_slide))();
         void *cfg = ((void *(*)())(0x1006f1d48 + g_rt_slide))();
         float unit_hp_cfg = -1.0f;
+        float enemy_hp_cfg = -1.0f;
         if (cfg) {
-            std::string key("PVPUnitHp");
-            void *p = ((void *(*)(void *, const std::string &))(0x1008a8e7c + g_rt_slide))(cfg, key);
-            if (p) unit_hp_cfg = *(const float *)((const uint8_t *)p + 0x44);
+            std::string ku("PVPUnitHp");
+            void *pu = ((void *(*)(void *, const std::string &))(0x1008a8e7c + g_rt_slide))(cfg, ku);
+            if (pu) unit_hp_cfg = *(const float *)((const uint8_t *)pu + 0x44);
+            std::string ke("PVPEnemyHp");
+            void *pe = ((void *(*)(void *, const std::string &))(0x1008a8e7c + g_rt_slide))(cfg, ke);
+            if (pe) enemy_hp_cfg = *(const float *)((const uint8_t *)pe + 0x44);
         }
-        JLog(@"RT_PVP HP_AUDIT t=1 is_host=%d my_hp=%d opp_hp=%d opp_max=%d round=%d PVPUnitHp=%.3f",
-             local_is_host ? 1 : 0, my_hp, opp_hp, opp_max, round_no, unit_hp_cfg);
+        JLog(@"RT_PVP HP_AUDIT t=1 is_host=%d my_hp=%d my_max=%d opp_hp=%d opp_max=%d round=%d "
+             @"unit_hp_coeff=%.3f enemy_hp_coeff=%.3f unit_atk_coeff=%.3f enemy_atk_coeff=%.3f "
+             @"PVPUnitHp=%.3f PVPEnemyHp=%.3f",
+             local_is_host ? 1 : 0, my_hp, my_max, opp_hp, opp_max, round_no,
+             unit_hp_coeff, enemy_hp_coeff, unit_atk_coeff, enemy_atk_coeff,
+             unit_hp_cfg, enemy_hp_cfg);
     }
     char buf[96];
     snprintf(buf, sizeof(buf), "t%d:r%d:h%d:g%d", (int)turn_no, round_no, host_hp, guest_hp);
