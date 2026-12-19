@@ -2774,10 +2774,15 @@ static std::string RtComputePostTurnHash(int32_t turn_no, int32_t cur_side) {
     void *pvp_node = RtGetPVPNode();
     void *pm = pvp_node ? *(void **)((uint8_t *)pvp_node + 0x28) : nullptr;
     int round_no = pm ? RtGetParamInt(pm, "round_count", 0) : 0;
-    int active_hp = (cur_side == 0) ? my_hp : opp_hp;
-    int passive_hp = (cur_side == 0) ? opp_hp : my_hp;
+    bool local_is_host = false;
+    {
+        std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
+        local_is_host = rt_pvp::g_state.is_host;
+    }
+    int host_hp = local_is_host ? my_hp : opp_hp;
+    int guest_hp = local_is_host ? opp_hp : my_hp;
     char buf[96];
-    snprintf(buf, sizeof(buf), "t%d:r%d:a%d:p%d", (int)turn_no, round_no, active_hp, passive_hp);
+    snprintf(buf, sizeof(buf), "t%d:r%d:h%d:g%d", (int)turn_no, round_no, host_hp, guest_hp);
     return std::string(buf);
 }
 
@@ -4053,12 +4058,12 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
 
 + (void)updateLobbyPillUI {
     if (!gRtLobbyPill) return;
-    bool in_battle = false;
+    bool busy = false;
     {
         std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
-        in_battle = rt_pvp::g_state.in_battle;
+        busy = rt_pvp::g_state.active || rt_pvp::g_state.in_battle;
     }
-    if (gRtLobbyCount > 0 && !in_battle) {
+    if (gRtLobbyCount > 0 && !busy && !g_rt_lobby_browser_mode) {
         [gRtLobbyPill setTitle:[NSString stringWithFormat:JSTR(@"対戦: %ld件", @"RT-PvP: %ld OPEN"), (long)gRtLobbyCount] forState:UIControlStateNormal];
         gRtLobbyPill.hidden = NO;
     } else {
@@ -4068,6 +4073,17 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
 
 + (void)refreshPublicLobbyCount {
     if (!RtPvpEnabled() || gRtLobbyPollInFlight) return;
+    bool busy = false;
+    {
+        std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
+        busy = rt_pvp::g_state.active || rt_pvp::g_state.in_battle;
+    }
+    if (busy || g_rt_lobby_browser_mode) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (gRtLobbyPill) gRtLobbyPill.hidden = YES;
+        });
+        return;
+    }
     gRtLobbyPollInFlight = YES;
     int64_t pid = RtGetLocalPlayerId();
     NSString *urlStr = [NSString stringWithFormat:@"%@/online/rt_pvp/lobbies?player_id=%lld&include_self=false",

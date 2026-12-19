@@ -2014,7 +2014,7 @@ static void EnsureMasterDatabaseReady(void) {
 
         if (localValid && headMatches) {
             if (remoteEtag && !savedEtag) {
-                [[NSUserDefaults standardUserDefaults] setObject:remoteEtag forKey:@"JumputiMasterDbETag"];
+                [[NSUserDefaults standardUserDefaults] setObject:remoteEtag forKey:etagKey];
             }
             if (![fm fileExistsAtPath:docLocalPath]) [fm linkItemAtPath:mstPath toPath:docLocalPath error:nil];
             if (![fm fileExistsAtPath:rootPath]) [fm linkItemAtPath:mstPath toPath:rootPath error:nil];
@@ -4917,6 +4917,7 @@ static UIButton *gAccountPill = nil;
     NSString *coopTitle = gCoopPill ? [gCoopPill titleForState:UIControlStateNormal] : (JumputiIsJapaneseMode() ? @"マルチ" : @"CO-OP");
     NSString *repState = gArPill ? [gArPill titleForState:UIControlStateNormal] : nil;
     if ([repState hasPrefix:@"REPEAT: "]) repState = [repState substringFromIndex:8];
+    else if ([repState hasPrefix:@"周回: "]) repState = [repState substringFromIndex:4];
     NSString *repTitle = repState.length > 0
         ? [NSString stringWithFormat:@"%@ (%@)", JumputiIsJapaneseMode() ? @"オート周回" : @"Auto Repeat", repState]
         : (JumputiIsJapaneseMode() ? @"オート周回" : @"Auto Repeat");
