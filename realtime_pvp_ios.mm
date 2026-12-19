@@ -2785,6 +2785,17 @@ static std::string RtComputePostTurnHash(int32_t turn_no, int32_t cur_side) {
     }
     int host_hp = local_is_host ? my_hp : opp_hp;
     int guest_hp = local_is_host ? opp_hp : my_hp;
+    if (turn_no == 1) {
+        void *cfg = ((void *(*)())(0x1006f1d48 + g_rt_slide))();
+        float unit_hp_cfg = -1.0f;
+        if (cfg) {
+            std::string key("PVPUnitHp");
+            void *p = ((void *(*)(void *, const std::string &))(0x1008a8e7c + g_rt_slide))(cfg, key);
+            if (p) unit_hp_cfg = *(const float *)((const uint8_t *)p + 0x44);
+        }
+        JLog(@"RT_PVP HP_AUDIT t=1 is_host=%d my_hp=%d opp_hp=%d opp_max=%d round=%d PVPUnitHp=%.3f",
+             local_is_host ? 1 : 0, my_hp, opp_hp, opp_max, round_no, unit_hp_cfg);
+    }
     char buf[96];
     snprintf(buf, sizeof(buf), "t%d:r%d:h%d:g%d", (int)turn_no, round_no, host_hp, guest_hp);
     return std::string(buf);
