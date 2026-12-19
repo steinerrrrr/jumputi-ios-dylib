@@ -2612,6 +2612,8 @@ static void RtSeedBattleInformationModel(void *info_model, uint32_t seed, int64_
 using FnConvertToBattle = void *(*)(void *, void *, void *);
 static FnConvertToBattle g_orig_convert_to_battle = nullptr;
 
+static bool g_rt_decide_first_seeded = false;
+
 static void *hook_convert_to_battle(void *info_model, void *a1, void *a2) {
     bool is_rt = false;
     uint32_t seed = 0;
@@ -2620,6 +2622,7 @@ static void *hook_convert_to_battle(void *info_model, void *a1, void *a2) {
         std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
         is_rt = rt_pvp::g_state.active;
         if (is_rt) {
+            g_rt_decide_first_seeded = false;
             seed = rt_pvp::g_state.rng_seed;
             opp_id = rt_pvp::g_state.opponent_id;
             rt_pvp::g_state.auto_allowed = true;
@@ -3048,7 +3051,12 @@ static void hook_decide_first_init(void *self) {
         desired = rt_pvp::g_state.first_side;
     }
     if (is_rt) {
-        RtSeedAllRandomGenerators();
+        if (!g_rt_decide_first_seeded) {
+            g_rt_decide_first_seeded = true;
+            RtSeedAllRandomGenerators();
+        } else {
+            JLog(@"RT_PVP decide_first skipped re-seed on later round");
+        }
         void *pvp_node = RtGetPVPNode();
         void *pm = pvp_node ? *(void **)((uint8_t *)pvp_node + 0x28) : nullptr;
         if (pm) {
