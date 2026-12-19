@@ -5468,16 +5468,59 @@ static __weak JumputiAutoRepeatModalVC *gArModal = nil;
 @property (nonatomic, strong) UILabel *badgeLbl;
 @property (nonatomic, strong) UILabel *statusLbl;
 @property (nonatomic, strong) UIButton *toggleBtn;
+@property (nonatomic, strong) UIScrollView *bodyScroll;
 @property (nonatomic, strong) UIScrollView *runsScroll;
 @property (nonatomic, strong) UITextField *runsField;
 @property (nonatomic, strong) UIScrollView *stamScroll;
 @property (nonatomic, strong) UITextField *stamField;
 @property (nonatomic, strong) UIButton *bucketBtn;
 @property (nonatomic, strong) UIButton *rubyBtn;
+@property (nonatomic, strong) UILabel *maxRubyLbl;
+@property (nonatomic, strong) UIScrollView *rubyScroll;
+@property (nonatomic, strong) UITextField *rubyField;
+@property (nonatomic, strong) UILabel *optLbl;
 @property (nonatomic, strong) UIButton *force4xBtn;
 @property (nonatomic, strong) UIButton *stepBtn;
 @property (nonatomic, strong) UIButton *awakeBtn;
 @end
+
+static UIImage *TealCheckImage(BOOL checked) {
+    CGSize sz = CGSizeMake(20, 20);
+    UIGraphicsBeginImageContextWithOptions(sz, NO, 0);
+    CGRect r = CGRectInset(CGRectMake(0, 0, sz.width, sz.height), 1.0, 1.0);
+    UIBezierPath *box = [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:4.0];
+    if (checked) {
+        [[UIColor colorWithRed:0x5E/255.0 green:0xEA/255.0 blue:0xD4/255.0 alpha:1.0] setFill];
+        [box fill];
+        UIBezierPath *tick = [UIBezierPath bezierPath];
+        [tick moveToPoint:CGPointMake(5.0, 10.2)];
+        [tick addLineToPoint:CGPointMake(8.6, 13.8)];
+        [tick addLineToPoint:CGPointMake(15.2, 6.4)];
+        tick.lineWidth = 2.3;
+        tick.lineCapStyle = kCGLineCapRound;
+        tick.lineJoinStyle = kCGLineJoinStyleRound;
+        [[UIColor colorWithRed:0x0F/255.0 green:0x17/255.0 blue:0x2A/255.0 alpha:1.0] setStroke];
+        [tick stroke];
+    } else {
+        [[UIColor colorWithRed:0x94/255.0 green:0xA3/255.0 blue:0xB8/255.0 alpha:0.95] setStroke];
+        box.lineWidth = 1.6;
+        [box stroke];
+    }
+    UIImage *img = UIGraphicsGetImageFromCurrentImageContext();
+    UIGraphicsEndImageContext();
+    return [img imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+}
+
+static void ApplyTealCheckbox(UIButton *btn, BOOL on, NSString *label) {
+    [btn setImage:TealCheckImage(on) forState:UIControlStateNormal];
+    [btn setTitle:label forState:UIControlStateNormal];
+    [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    btn.tintColor = UIColor.clearColor;
+    btn.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
+    btn.imageEdgeInsets = UIEdgeInsetsMake(0, 0, 0, 0);
+    btn.titleEdgeInsets = UIEdgeInsetsMake(0, 10, 0, 0);
+    btn.contentEdgeInsets = UIEdgeInsetsMake(2, 0, 2, 10);
+}
 
 @implementation JumputiAutoRepeatModalVC
 - (void)viewDidLoad {
@@ -5485,7 +5528,7 @@ static __weak JumputiAutoRepeatModalVC *gArModal = nil;
     self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
 
     CGFloat W = MIN(self.view.bounds.size.width - 20.0, 410.0);
-    CGFloat H = MIN(self.view.bounds.size.height - 64.0, 640.0);
+    CGFloat H = MIN(self.view.bounds.size.height - 56.0, 720.0);
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake((self.view.bounds.size.width - W) * 0.5, (self.view.bounds.size.height - H) * 0.5, W, H)];
     card.backgroundColor = [UIColor colorWithRed:0x0F/255.0 green:0x17/255.0 blue:0x2A/255.0 alpha:0.98];
     card.layer.cornerRadius = 16;
@@ -5524,6 +5567,7 @@ static __weak JumputiAutoRepeatModalVC *gArModal = nil;
     UIScrollView *body = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 84, W, H - 220)];
     body.alwaysBounceVertical = YES;
     [card addSubview:body];
+    self.bodyScroll = body;
 
     CGFloat y = 4;
     UILabel *rLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, y, W - 28, 18)];
@@ -5565,16 +5609,33 @@ static __weak JumputiAutoRepeatModalVC *gArModal = nil;
     self.bucketBtn = [self makeCheckRowIn:body y:y w:W - 28 action:@selector(onBucketTap)]; y += 30;
     self.rubyBtn = [self makeCheckRowIn:body y:y w:W - 28 action:@selector(onRubyTap)]; y += 36;
 
+    UILabel *mrLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, y, W - 28, 18)];
+    mrLbl.text = JSTR(@"回復に使用するルビー上限", @"Max Rubies to Spend on Refills");
+    mrLbl.textColor = UIColor.whiteColor;
+    mrLbl.font = [UIFont boldSystemFontOfSize:12];
+    [body addSubview:mrLbl];
+    self.maxRubyLbl = mrLbl;
+
+    UIScrollView *rubs = [[UIScrollView alloc] initWithFrame:CGRectMake(14, y + 22, W - 28, 32)];
+    rubs.showsHorizontalScrollIndicator = NO;
+    [body addSubview:rubs];
+    self.rubyScroll = rubs;
+
+    UITextField *rubf = [self makeFieldIn:body frame:CGRectMake(14, y + 60, W - 28, 34) placeholder:JSTR(@"500", @"500")];
+    [rubf addTarget:self action:@selector(onRubyFieldChanged) forControlEvents:UIControlEventEditingChanged];
+    self.rubyField = rubf;
+
     UILabel *optLbl = [[UILabel alloc] initWithFrame:CGRectMake(14, y, W - 28, 18)];
     optLbl.text = JSTR(@"オプション", @"Options");
     optLbl.textColor = UIColor.whiteColor;
     optLbl.font = [UIFont boldSystemFontOfSize:12];
-    [body addSubview:optLbl]; y += 22;
+    [body addSubview:optLbl];
+    self.optLbl = optLbl;
 
-    self.force4xBtn = [self makeCheckRowIn:body y:y w:W - 28 action:@selector(onForce4xTap)]; y += 30;
-    self.stepBtn = [self makeCheckRowIn:body y:y w:W - 28 action:@selector(onStepTap)]; y += 30;
-    self.awakeBtn = [self makeCheckRowIn:body y:y w:W - 28 action:@selector(onAwakeTap)]; y += 36;
-    body.contentSize = CGSizeMake(W, y);
+    self.force4xBtn = [self makeCheckRowIn:body y:y + 22 w:W - 28 action:@selector(onForce4xTap)];
+    self.stepBtn = [self makeCheckRowIn:body y:y + 52 w:W - 28 action:@selector(onStepTap)];
+    self.awakeBtn = [self makeCheckRowIn:body y:y + 82 w:W - 28 action:@selector(onAwakeTap)];
+    body.contentSize = CGSizeMake(W, y + 120);
 
     CGFloat ftrY = H - 130;
     UIButton *tBtn = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -5670,6 +5731,11 @@ static __weak JumputiAutoRepeatModalVC *gArModal = nil;
     gArMaxStamina = MAX(0, self.stamField.text.integerValue);
     [self reloadUI];
 }
+- (void)onRubyFieldChanged {
+    gArMaxRubies = MAX(0, self.rubyField.text.integerValue);
+    [self reloadUI];
+}
+- (void)onRubyChip:(UIButton *)sender { gArMaxRubies = sender.tag; [self reloadUI]; }
 - (BOOL)textFieldShouldReturn:(UITextField *)textField { [textField resignFirstResponder]; return YES; }
 - (void)onStepTap { gArStepDownLaps = !gArStepDownLaps; [self reloadUI]; }
 - (void)onBucketTap { gArUseBuckets = !gArUseBuckets; [self reloadUI]; }
@@ -5765,15 +5831,57 @@ static __weak JumputiAutoRepeatModalVC *gArModal = nil;
         self.stamField.text = (gArMaxStamina == 0) ? @"" : [NSString stringWithFormat:@"%ld", (long)gArMaxStamina];
     }
 
-    auto setCheck = ^(UIButton *btn, BOOL on, NSString *label) {
-        [btn setTitle:[NSString stringWithFormat:@"%@  %@", on ? @"☑" : @"☐", label] forState:UIControlStateNormal];
-        [btn setTitleColor:(on ? [UIColor colorWithRed:0x5E/255.0 green:0xEA/255.0 blue:0xD4/255.0 alpha:1.0] : UIColor.whiteColor) forState:UIControlStateNormal];
-    };
-    setCheck(self.bucketBtn, gArUseBuckets, JSTR(@"スタミナドリンクを使用 (+50回復)", @"Use Stamina Buckets (+50 Stam each)"));
-    setCheck(self.rubyBtn, gArUseRubies, JSTR(@"ドリンク不足時はルビーで回復 (100個)", @"Use Rubies after Buckets (100 Rubies / refill)"));
-    setCheck(self.force4xBtn, YES, JSTR(@"戦闘中 4倍速を強制適用", @"Force 4X Speed during battle"));
-    setCheck(self.stepBtn, gArStepDownLaps, JSTR(@"スタミナ不足時に消費倍率(2x/3x/4x)を下げる", @"Step down 2x/3x/4x when low on stamina"));
-    setCheck(self.awakeBtn, UIApplication.sharedApplication.idleTimerDisabled, JSTR(@"周回中は画面スリープを防止", @"Keep screen awake while running"));
+    // Conditional "Max Rubies to Spend on Refills" section (Android parity)
+    CGFloat sectY = CGRectGetMaxY(self.rubyBtn.frame) + 12.0;
+    BOOL showRubyLimit = gArUseRubies;
+    self.maxRubyLbl.hidden = !showRubyLimit;
+    self.rubyScroll.hidden = !showRubyLimit;
+    self.rubyField.hidden = !showRubyLimit;
+    if (showRubyLimit) {
+        self.maxRubyLbl.frame = CGRectMake(14, sectY, self.bodyScroll.bounds.size.width - 28, 18);
+        self.rubyScroll.frame = CGRectMake(14, sectY + 22, self.bodyScroll.bounds.size.width - 28, 32);
+        self.rubyField.frame = CGRectMake(14, sectY + 60, self.bodyScroll.bounds.size.width - 28, 34);
+        NSArray *rubyVals = @[@100, @300, @500, @1000];
+        for (UIView *v in [self.rubyScroll.subviews copy]) [v removeFromSuperview];
+        CGFloat rbw = MAX(60.0, (self.rubyScroll.bounds.size.width - 15.0) / 4.0);
+        CGFloat rx = 0;
+        for (NSNumber *n in rubyVals) {
+            UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+            [b setTitle:n.stringValue forState:UIControlStateNormal];
+            b.titleLabel.font = [UIFont boldSystemFontOfSize:12];
+            b.frame = CGRectMake(rx, 1, rbw, 30);
+            b.layer.cornerRadius = 7;
+            b.layer.borderWidth = 1;
+            BOOL sel = (gArMaxRubies == n.integerValue);
+            b.backgroundColor = sel ? [UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:1.0]
+                                    : [UIColor colorWithRed:0x0B/255.0 green:0x12/255.0 blue:0x20/255.0 alpha:1.0];
+            b.layer.borderColor = sel ? b.backgroundColor.CGColor
+                                      : [UIColor colorWithRed:0x33/255.0 green:0x41/255.0 blue:0x55/255.0 alpha:1.0].CGColor;
+            [b setTitleColor:(sel ? [UIColor colorWithRed:0x0F/255.0 green:0x17/255.0 blue:0x2A/255.0 alpha:1.0] : UIColor.whiteColor) forState:UIControlStateNormal];
+            b.tag = n.integerValue;
+            [b addTarget:self action:@selector(onRubyChip:) forControlEvents:UIControlEventTouchUpInside];
+            [self.rubyScroll addSubview:b];
+            rx += rbw + 5;
+        }
+        self.rubyScroll.contentSize = CGSizeMake(rx, 30);
+        if (!self.rubyField.isFirstResponder) {
+            self.rubyField.text = [NSString stringWithFormat:@"%ld", (long)gArMaxRubies];
+        }
+        sectY += 106.0;
+    }
+
+    CGFloat optW = self.bodyScroll.bounds.size.width - 28.0;
+    self.optLbl.frame = CGRectMake(14, sectY, optW, 18);
+    self.force4xBtn.frame = CGRectMake(14, sectY + 22, optW, 28);
+    self.stepBtn.frame = CGRectMake(14, sectY + 52, optW, 28);
+    self.awakeBtn.frame = CGRectMake(14, sectY + 82, optW, 28);
+    self.bodyScroll.contentSize = CGSizeMake(self.bodyScroll.bounds.size.width, sectY + 122.0);
+
+    ApplyTealCheckbox(self.bucketBtn, gArUseBuckets, JSTR(@"スタミナドリンクを使用 (+50回復)", @"Use Stamina Buckets (+50 Stam each)"));
+    ApplyTealCheckbox(self.rubyBtn, gArUseRubies, JSTR(@"ドリンク不足時はルビーで回復 (100個)", @"Use Rubies after Buckets (100 Rubies / refill)"));
+    ApplyTealCheckbox(self.force4xBtn, YES, JSTR(@"戦闘中 4倍速を強制適用", @"Force 4X Speed during battle"));
+    ApplyTealCheckbox(self.stepBtn, gArStepDownLaps, JSTR(@"スタミナ不足時に消費倍率(2x/3x/4x)を下げる", @"Step down 2x/3x/4x when low on stamina"));
+    ApplyTealCheckbox(self.awakeBtn, UIApplication.sharedApplication.idleTimerDisabled, JSTR(@"周回中は画面スリープを防止", @"Keep screen awake while running"));
 
     if (gArEnabled) {
         self.toggleBtn.backgroundColor = [UIColor colorWithRed:0xDC/255.0 green:0x26/255.0 blue:0x26/255.0 alpha:1.0];
@@ -6721,7 +6829,7 @@ static void InstallAutoTeamHooks(void) {
         if ((f->mech_bits[i >> 6] & (1ULL << (i & 63))) != 0) mc++;
     }
     [_tabBtns[2] setTitle:(mc > 0 ? [NSString stringWithFormat:JSTR(@"ギミック (%d)", @"Mechanics (%d)"), mc] : JSTR(@"ギミック", @"Mechanics")) forState:UIControlStateNormal];
-    [_tabBtns[3] setTitle:[NSString stringWithFormat:JSTR(@"作品 (%u)", @"Series (%u)"), f->series_count] forState:UIControlStateNormal];
+    [_tabBtns[3] setTitle:(f->series_count > 0 ? [NSString stringWithFormat:JSTR(@"作品 (%u)", @"Series (%u)"), f->series_count] : JSTR(@"作品", @"Series")) forState:UIControlStateNormal];
     UIColor *cyan = [UIColor colorWithRed:0x38/255.0 green:0xBD/255.0 blue:0xF8/255.0 alpha:1.0];
     UIColor *dark = [UIColor colorWithRed:0x0F/255.0 green:0x17/255.0 blue:0x2A/255.0 alpha:1.0];
     UIColor *idle = [UIColor colorWithRed:0x0B/255.0 green:0x12/255.0 blue:0x20/255.0 alpha:1.0];
@@ -6779,14 +6887,23 @@ static void InstallAutoTeamHooks(void) {
     auto addCheck = ^(BOOL on, NSString *title, SEL sel, NSInteger tag) {
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
         b.tag = tag;
-        b.contentHorizontalAlignment = UIControlContentHorizontalAlignmentLeft;
         b.titleLabel.numberOfLines = 2;
         b.titleLabel.font = [UIFont systemFontOfSize:12.5];
-        [b setTitle:[NSString stringWithFormat:@"%@  %@", on ? @"☑" : @"☐", title] forState:UIControlStateNormal];
-        [b setTitleColor:(on ? [UIColor colorWithRed:0x5E/255.0 green:0xEA/255.0 blue:0xD4/255.0 alpha:1.0] : UIColor.whiteColor) forState:UIControlStateNormal];
+        ApplyTealCheckbox(b, on, title);
         [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
         [_bodyStack addArrangedSubview:b];
     };
+
+    if (_draft.build_target == 1 || _draft.build_target == 2) {
+        UILabel *hint = [UILabel new];
+        hint.numberOfLines = 2;
+        hint.font = [UIFont systemFontOfSize:11.5 weight:UIFontWeightMedium];
+        hint.textColor = [UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:0.95];
+        hint.text = (_draft.build_target == 1)
+            ? JSTR(@"サポートのみ: 現在のメイン4体を固定し、サポート12枠のみを再編成します。", @"Supports Only: Locks your current 4 Mains and rebuilds only the 12 Support slots.")
+            : JSTR(@"メインのみ: 現在のサポートを維持し、メイン4枠のみを再編成します。", @"Mains Only: Keeps your current Supports and rebuilds only the 4 Main slots.");
+        [_bodyStack addArrangedSubview:hint];
+    }
 
     if (_activeTab == 0) {
         addSecLbl(JSTR(@"クイック属性フィルター", @"Quick Element Filter"));
@@ -6871,26 +6988,39 @@ static void InstallAutoTeamHooks(void) {
         }
         [_bodyStack addArrangedSubview:r2];
     } else if (_activeTab == 2) {
+        UIStackView *sRow = [UIStackView new];
+        sRow.spacing = 6;
+        [sRow.heightAnchor constraintEqualToConstant:34].active = YES;
         UITextField *tf = [[UITextField alloc] init];
         tf.backgroundColor = idle; tf.layer.cornerRadius = 8; tf.layer.borderWidth = 1; tf.layer.borderColor = brd.CGColor;
-        tf.textColor = UIColor.whiteColor; tf.font = [UIFont systemFontOfSize:13];
-        tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:JSTR(@"ギミックを検索...", @"Search mechanics...") attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.55 alpha:1.0]}];
+        tf.textColor = UIColor.whiteColor; tf.font = [UIFont systemFontOfSize:12.5];
+        NSString *mPh = [NSString stringWithFormat:JSTR(@"%uギミックを検索 (例: 出血, ガード, 虹)..", @"Search %u mechanics (e.g. Bleed, Guard, Rainbow).."), kMechCountV5];
+        tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:mPh attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.55 alpha:1.0]}];
         tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 32)];
         tf.leftViewMode = UITextFieldViewModeAlways;
         tf.text = _mechQuery;
-        [tf.heightAnchor constraintEqualToConstant:34].active = YES;
         tf.returnKeyType = UIReturnKeySearch;
         [tf addTarget:self action:@selector(onMechSearchChanged:) forControlEvents:UIControlEventEditingChanged];
         [tf addTarget:self action:@selector(onSearchSubmit:) forControlEvents:UIControlEventEditingDidEndOnExit];
-        [_bodyStack addArrangedSubview:tf];
+        [sRow addArrangedSubview:tf];
+
+        UIButton *clr = [UIButton buttonWithType:UIButtonTypeSystem];
+        clr.backgroundColor = idle; clr.layer.cornerRadius = 8; clr.layer.borderWidth = 1; clr.layer.borderColor = brd.CGColor;
+        clr.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+        [clr setTitle:[NSString stringWithFormat:JSTR(@"解除 (%d)", @"Clear (%d)"), mc] forState:UIControlStateNormal];
+        [clr setTitleColor:[UIColor colorWithRed:0xF8/255.0 green:0x71/255.0 blue:0x71/255.0 alpha:1.0] forState:UIControlStateNormal];
+        [clr.widthAnchor constraintEqualToConstant:72].active = YES;
+        [clr addTarget:self action:@selector(onClearMech) forControlEvents:UIControlEventTouchUpInside];
+        [sRow addArrangedSubview:clr];
+        [_bodyStack addArrangedSubview:sRow];
 
         UIScrollView *gScroll = [UIScrollView new];
         gScroll.showsHorizontalScrollIndicator = NO;
         [gScroll.heightAnchor constraintEqualToConstant:32].active = YES;
         CGFloat gx = 0;
         for (int g = -1; g < 7; g++) {
-            NSString *gt = (g < 0) ? @"All" : [NSString stringWithUTF8String:kMechGroupNamesV5[g]];
-            CGFloat gw = MAX(48.0, gt.length * 7.2 + 18.0);
+            NSString *gt = (g < 0) ? JSTR(@"全て", @"All Groups") : [NSString stringWithUTF8String:kMechGroupNamesV5[g]];
+            CGFloat gw = MAX(60.0, gt.length * 7.2 + 20.0);
             UIButton *gb = [UIButton buttonWithType:UIButtonTypeSystem];
             gb.frame = CGRectMake(gx, 1, gw, 28);
             gb.tag = g;
@@ -6904,12 +7034,6 @@ static void InstallAutoTeamHooks(void) {
         gScroll.contentSize = CGSizeMake(gx, 32);
         [_bodyStack addArrangedSubview:gScroll];
 
-        UIButton *clr = [UIButton buttonWithType:UIButtonTypeSystem];
-        [clr setTitle:JSTR(@"ギミック選択を全て解除", @"Clear All Mechanics") forState:UIControlStateNormal];
-        [clr setTitleColor:[UIColor colorWithRed:0xF8/255.0 green:0x71/255.0 blue:0x71/255.0 alpha:1.0] forState:UIControlStateNormal];
-        [clr addTarget:self action:@selector(onClearMech) forControlEvents:UIControlEventTouchUpInside];
-        [_bodyStack addArrangedSubview:clr];
-
         NSString *mq = [_mechQuery ?: @"" lowercaseString];
         for (uint32_t i = 0; i < kMechCountV5; i++) {
             if (_mechGroup >= 0 && kMechMetaV5[i].group_idx != _mechGroup) continue;
@@ -6920,24 +7044,30 @@ static void InstallAutoTeamHooks(void) {
         }
     } else if (_activeTab == 3) {
         if (gAtOwnedSeries.empty()) AtCollectOwnedSeries();
+        UIStackView *sRow = [UIStackView new];
+        sRow.spacing = 6;
+        [sRow.heightAnchor constraintEqualToConstant:34].active = YES;
         UITextField *tf = [[UITextField alloc] init];
         tf.backgroundColor = idle; tf.layer.cornerRadius = 8; tf.layer.borderWidth = 1; tf.layer.borderColor = brd.CGColor;
-        tf.textColor = UIColor.whiteColor; tf.font = [UIFont systemFontOfSize:13];
-        tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:JSTR(@"作品名を検索...", @"Search series...") attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.55 alpha:1.0]}];
+        tf.textColor = UIColor.whiteColor; tf.font = [UIFont systemFontOfSize:12.5];
+        tf.attributedPlaceholder = [[NSAttributedString alloc] initWithString:JSTR(@"作品名を検索 (例: BLEACH, ONE PIECE)...", @"Search series (e.g. BLEACH, ONE PIECE)...") attributes:@{NSForegroundColorAttributeName: [UIColor colorWithWhite:0.55 alpha:1.0]}];
         tf.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 10, 32)];
         tf.leftViewMode = UITextFieldViewModeAlways;
         tf.text = _seriesQuery;
-        [tf.heightAnchor constraintEqualToConstant:34].active = YES;
         tf.returnKeyType = UIReturnKeySearch;
         [tf addTarget:self action:@selector(onSeriesSearchChanged:) forControlEvents:UIControlEventEditingChanged];
         [tf addTarget:self action:@selector(onSearchSubmit:) forControlEvents:UIControlEventEditingDidEndOnExit];
-        [_bodyStack addArrangedSubview:tf];
+        [sRow addArrangedSubview:tf];
 
         UIButton *clr = [UIButton buttonWithType:UIButtonTypeSystem];
-        [clr setTitle:JSTR(@"作品フィルターを解除", @"Clear Series Filter") forState:UIControlStateNormal];
+        clr.backgroundColor = idle; clr.layer.cornerRadius = 8; clr.layer.borderWidth = 1; clr.layer.borderColor = brd.CGColor;
+        clr.titleLabel.font = [UIFont boldSystemFontOfSize:11.5];
+        [clr setTitle:[NSString stringWithFormat:JSTR(@"解除 (%u/%zu)", @"Clear (%u/%zu)"), f->series_count, gAtOwnedSeries.size()] forState:UIControlStateNormal];
         [clr setTitleColor:[UIColor colorWithRed:0xF8/255.0 green:0x71/255.0 blue:0x71/255.0 alpha:1.0] forState:UIControlStateNormal];
+        [clr.widthAnchor constraintEqualToConstant:88].active = YES;
         [clr addTarget:self action:@selector(onClearSeries) forControlEvents:UIControlEventTouchUpInside];
-        [_bodyStack addArrangedSubview:clr];
+        [sRow addArrangedSubview:clr];
+        [_bodyStack addArrangedSubview:sRow];
 
         NSString *sq = [_seriesQuery ?: @"" lowercaseString];
         for (size_t i = 0; i < gAtOwnedSeries.size(); i++) {
@@ -6954,7 +7084,7 @@ static void InstallAutoTeamHooks(void) {
         saveBtn.backgroundColor = [UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:1.0];
         saveBtn.layer.cornerRadius = 8;
         [saveBtn.heightAnchor constraintEqualToConstant:36].active = YES;
-        [saveBtn setTitle:[NSString stringWithFormat:JSTR(@"現在の設定を保存 (%lu/10)", @"Save Current Settings (%lu/10)"), (unsigned long)items.count] forState:UIControlStateNormal];
+        [saveBtn setTitle:[NSString stringWithFormat:JSTR(@"+ 現在の設定を保存 (%lu/10)", @"+ Save Current Settings (%lu/10)"), (unsigned long)items.count] forState:UIControlStateNormal];
         [saveBtn setTitleColor:dark forState:UIControlStateNormal];
         saveBtn.titleLabel.font = [UIFont boldSystemFontOfSize:12.5];
         [saveBtn addTarget:self action:@selector(onSavePreset) forControlEvents:UIControlEventTouchUpInside];
