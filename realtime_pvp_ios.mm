@@ -4253,16 +4253,13 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
         UIViewController *vc = RtTopViewController();
         if (!vc) return;
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:JSTR(@"リアルタイム対戦ルーム作成", @"Create RT-PvP Lobby")
-                                                                   message:[NSString stringWithFormat:@"Server: %@", RtPvpServerOrigin()]
+                                                                   message:nil
                                                             preferredStyle:UIAlertControllerStyleAlert];
         [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"公開ルーム (誰でも参加可)", @"Public Lobby (Open)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [self createLobbyWithVisibility:@"public"];
         }]];
         [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"プライベートルーム (4桁コード)", @"Private Room (4-Digit Code)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
             [self createLobbyWithVisibility:@"private"];
-        }]];
-        [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"サーバーURL変更", @"Change Server URL") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            [self showServerUrlDialog];
         }]];
         [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"キャンセル", @"Cancel") style:UIAlertActionStyleCancel handler:nil]];
         [vc presentViewController:ac animated:YES completion:nil];
