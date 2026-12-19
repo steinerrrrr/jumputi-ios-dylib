@@ -2554,6 +2554,35 @@ static void hook_picker_battle_start(void *self, void *a1, void *a2) {
     if (!is_rt) JLog(@"PVP_DIAG hook_picker_battle_start EXIT self=%p", self);
 }
 
+static void RtLockSymmetricPvpCoeffs(void *info_model) {
+    if (!info_model) return;
+    void **vt = *(void ***)info_model;
+    if (!vt || !vt[0x4b0 / 8]) return;
+    void *rule = ((void *(*)(void *))vt[0x4b0 / 8])(info_model);
+    if (!rule) {
+        JLog(@"RT_PVP COEFF_LOCK info=%p rule=null", info_model);
+        return;
+    }
+    uint8_t *r = (uint8_t *)rule;
+    float old_uhp = *(float *)(r + 0x50);
+    float old_ehp = *(float *)(r + 0x54);
+    float old_uatk = *(float *)(r + 0x58);
+    float old_eatk = *(float *)(r + 0x5c);
+    *(float *)(r + 0x50) = 30.0f;  // unit_hp_coefficient
+    *(float *)(r + 0x54) = 30.0f;  // enemy_hp_coefficient
+    *(float *)(r + 0x58) = 1.0f;   // unit_attack_coefficient
+    *(float *)(r + 0x5c) = 1.0f;   // enemy_attack_coefficient
+    *(float *)(r + 0x60) = 1.0f;   // unit_heal_coefficient
+    *(float *)(r + 0x64) = 1.0f;   // enemy_heal_coefficient
+    *(float *)(r + 0x68) = 1.0f;   // unit_normal_attack_coefficient
+    *(float *)(r + 0x6c) = 1.0f;   // enemy_normal_attack_coefficient
+    *(float *)(r + 0x78) = 1.3f;   // attribute_good_affinity_rate
+    *(float *)(r + 0x7c) = 0.7f;   // attribute_bad_affinity_rate
+    *(float *)(r + 0x80) = 2.7f;   // legend_gauge_rate
+    JLog(@"RT_PVP COEFF_LOCK info=%p rule=%p hp=%.2f/%.2f->30/30 atk=%.2f/%.2f->1/1",
+         info_model, rule, old_uhp, old_ehp, old_uatk, old_eatk);
+}
+
 static void RtSeedBattleInformationModel(void *info_model, uint32_t seed, int64_t opp_id) {
     if (!info_model || seed == 0) return;
     void **vt = *(void ***)info_model;
@@ -2576,6 +2605,7 @@ static void RtSeedBattleInformationModel(void *info_model, uint32_t seed, int64_
             ((void (*)(void *, int32_t))vt[0x418 / 8])(info_model, (int32_t)opp_id);
         }
     }
+    RtLockSymmetricPvpCoeffs(info_model);
     JLog(@"RT_PVP seeded BattleInformationModel=%p seed=%u opp=%lld", info_model, seed, opp_id);
 }
 
