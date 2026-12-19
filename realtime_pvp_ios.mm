@@ -276,6 +276,7 @@ static constexpr uintptr_t kPlayerModelCurSeq       = 0x102a31ac0;
 static constexpr uintptr_t kUnitGetSeq              = 0x100dd16c8; // UnitModel::getSeq() -> folder_unit_no
 
 static constexpr uintptr_t kRivalModelCreateFromMap = 0x10095c644;
+static constexpr uintptr_t kUnitBTUpdatePvpRivals   = 0x101267ac0;
 static constexpr uintptr_t kValueFromInt            = 0x100450a10;
 static constexpr uintptr_t kValueFromBool           = 0x100450a60;
 static constexpr uintptr_t kValueFromStr            = 0x100450b20;
@@ -771,8 +772,8 @@ static void *RtCreateRivalModelFromLobbyDictOnMain(NSDictionary *d) {
     RtSetValueMapStr(vmap, "icon_filename", icon.UTF8String);
     RtSetValueMapBool(vmap, "is_boss", false);
 
-    NSDictionary *fac = d[@"facilities"];
-    if ([fac isKindOfClass:[NSDictionary class]]) {
+    id fac = d[@"facilities"];
+    if ([fac isKindOfClass:[NSArray class]] || [fac isKindOfClass:[NSDictionary class]]) {
         RtPopulateYdsValueMapFromDict(vmap, @{ @"facilities": fac });
     }
     NSDictionary *pinfo = d[@"party_info"];
@@ -796,8 +797,13 @@ static void *RtCreateRivalModelFromLobbyDictOnMain(NSDictionary *d) {
     fn_dtor_map(vmap);
     if (model) {
         ((void (*)(void *))(yds_va::kRefRetain + g_rt_slide))(model);
+        // Apply Break-Through HP/ATK/Heal bonuses onto hydrated side=1 rival units
+        // (matching stock Tower PvP and PlayerStatusKeeper::parseUnits on side=0).
+        void *arr[1] = { model };
+        YdsRawVec rvec{ &arr[0], &arr[1], &arr[1] };
+        ((void (*)(const YdsRawVec *))(yds_va::kUnitBTUpdatePvpRivals + g_rt_slide))(&rvec);
         int nonNull = RtCountTeamNonNullUnits(model);
-        JLog(@"RT_PVP createRivalModel pid=%lld in_units=%lu built_units=%d model=%p",
+        JLog(@"RT_PVP createRivalModel pid=%lld in_units=%lu built_units=%d bt=1 model=%p",
              pid, (unsigned long)safeUnits.count, nonNull, model);
     }
     return model;
