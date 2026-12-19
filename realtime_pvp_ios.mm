@@ -3941,6 +3941,10 @@ static void RtParseActionsLocked(NSArray *arr, int32_t eventTurn, std::deque<rt_
 }
 
 static UIButton *gRtTopPill = nil;
+static UIButton *gRtLobbyPill = nil;
+static NSTimer *gRtLobbyTimer = nil;
+static BOOL gRtLobbyPollInFlight = NO;
+static NSInteger gRtLobbyCount = 0;
 static UILabel *gRtTimerPill = nil;
 static UIAlertController *gRtReadyAlert = nil;
 
@@ -3999,6 +4003,102 @@ static void RtShowSimpleAlert(NSString *title, NSString *msg) {
         [host addSubview:lbl];
         gRtTimerPill = lbl;
     }
+    if (!gRtLobbyPill) {
+        CGFloat x = [NSUserDefaults.standardUserDefaults objectForKey:@"JumputiRtPvpPillX"]
+            ? [NSUserDefaults.standardUserDefaults doubleForKey:@"JumputiRtPvpPillX"] : 72.0;
+        CGFloat y = [NSUserDefaults.standardUserDefaults objectForKey:@"JumputiRtPvpPillY"]
+            ? [NSUserDefaults.standardUserDefaults doubleForKey:@"JumputiRtPvpPillY"] : 78.0;
+        UIButton *lp = [UIButton buttonWithType:UIButtonTypeSystem];
+        lp.frame = CGRectMake(x, y, 126, 26);
+        lp.backgroundColor = [UIColor colorWithRed:0.06 green:0.10 blue:0.16 alpha:0.88];
+        [lp setTitle:JSTR(@"対戦: 0", @"RT-PvP: 0") forState:UIControlStateNormal];
+        [lp setTitleColor:[UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:1.0] forState:UIControlStateNormal];
+        lp.titleLabel.font = [UIFont boldSystemFontOfSize:11];
+        lp.layer.cornerRadius = 13;
+        lp.layer.borderWidth = 1.0;
+        lp.layer.borderColor = [UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:0.95].CGColor;
+        lp.hidden = YES;
+        [lp addTarget:self action:@selector(onPillTapped) forControlEvents:UIControlEventTouchUpInside];
+        UIPanGestureRecognizer *lpan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(onLobbyPillPan:)];
+        [lp addGestureRecognizer:lpan];
+        [host addSubview:lp];
+        gRtLobbyPill = lp;
+
+        [self refreshPublicLobbyCount];
+        if (!gRtLobbyTimer) {
+            gRtLobbyTimer = [NSTimer scheduledTimerWithTimeInterval:10.0 repeats:YES block:^(NSTimer *t) {
+                if (UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+                    [self refreshPublicLobbyCount];
+                }
+            }];
+        }
+    }
+}
+
++ (void)onLobbyPillPan:(UIPanGestureRecognizer *)pan {
+    UIView *v = pan.view;
+    UIView *sup = v.superview;
+    if (!v || !sup) return;
+    CGPoint delta = [pan translationInView:sup];
+    [pan setTranslation:CGPointMake(0, 0) inView:sup];
+    CGRect f = v.frame;
+    f.origin.x = MAX(8.0, MIN(sup.bounds.size.width - f.size.width - 8.0, f.origin.x + delta.x));
+    f.origin.y = MAX(32.0, MIN(sup.bounds.size.height - f.size.height - 20.0, f.origin.y + delta.y));
+    v.frame = f;
+    if (pan.state == UIGestureRecognizerStateEnded) {
+        [NSUserDefaults.standardUserDefaults setDouble:f.origin.x forKey:@"JumputiRtPvpPillX"];
+        [NSUserDefaults.standardUserDefaults setDouble:f.origin.y forKey:@"JumputiRtPvpPillY"];
+    }
+}
+
++ (void)updateLobbyPillUI {
+    if (!gRtLobbyPill) return;
+    bool in_battle = false;
+    {
+        std::lock_guard<std::mutex> lk(rt_pvp::g_state.mu);
+        in_battle = rt_pvp::g_state.in_battle;
+    }
+    if (gRtLobbyCount > 0 && !in_battle) {
+        [gRtLobbyPill setTitle:[NSString stringWithFormat:JSTR(@"対戦: %ld件", @"RT-PvP: %ld OPEN"), (long)gRtLobbyCount] forState:UIControlStateNormal];
+        gRtLobbyPill.hidden = NO;
+    } else {
+        gRtLobbyPill.hidden = YES;
+    }
+}
+
++ (void)refreshPublicLobbyCount {
+    if (!RtPvpEnabled() || gRtLobbyPollInFlight) return;
+    gRtLobbyPollInFlight = YES;
+    int64_t pid = RtGetLocalPlayerId();
+    NSString *urlStr = [NSString stringWithFormat:@"%@/online/rt_pvp/lobbies?player_id=%lld&include_self=false",
+                        EffectiveGameOrigin(), pid];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) {
+        gRtLobbyPollInFlight = NO;
+        return;
+    }
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                   timeoutInterval:6.0];
+    [[NSURLSession.sharedSession dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        NSInteger count = 0;
+        BOOL ok = NO;
+        if (!err && data) {
+            id json = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([json isKindOfClass:[NSDictionary class]] && [json[@"ok"] boolValue]) {
+                NSArray *lobbies = json[@"lobbies"];
+                if ([lobbies isKindOfClass:[NSArray class]]) {
+                    count = (NSInteger)lobbies.count;
+                    ok = YES;
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            gRtLobbyPollInFlight = NO;
+            if (ok) gRtLobbyCount = count;
+            [self updateLobbyPillUI];
+        });
+    }] resume];
 }
 
 + (void)installIfNeeded {

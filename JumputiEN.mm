@@ -4845,7 +4845,7 @@ static UIButton *gAccountPill = nil;
     self.view.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
 
     CGFloat W = MIN(self.view.bounds.size.width - 40.0, 320.0);
-    CGFloat H = RtPvpEnabled() ? 486.0 : 382.0;
+    CGFloat H = RtPvpEnabled() ? 434.0 : 382.0;
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake((self.view.bounds.size.width - W) * 0.5, (self.view.bounds.size.height - H) * 0.5, W, H)];
     card.backgroundColor = [UIColor colorWithRed:0x0F/255.0 green:0x17/255.0 blue:0x2A/255.0 alpha:0.98];
     card.layer.cornerRadius = 16;
@@ -4891,7 +4891,6 @@ static UIButton *gAccountPill = nil;
     ] mutableCopy];
     if (RtPvpEnabled()) {
         [items addObject:@{@"title": JSTR(@"リアルタイム対戦", @"Real-Time PvP"), @"color": [UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:1.0], @"tag": @6}];
-        [items addObject:@{@"title": JSTR(@"接続先PCサーバー設定", @"PC Server URL"), @"color": [UIColor colorWithRed:0x94/255.0 green:0xA3/255.0 blue:0xB8/255.0 alpha:1.0], @"tag": @7}];
     }
     for (NSUInteger i = 0; i < items.count; i++) {
         NSDictionary *it = items[i];
@@ -4920,7 +4919,6 @@ static UIButton *gAccountPill = nil;
         else if (tag == 4) [JumputiCoopHud openModal];
         else if (tag == 5) [JumputiAutoRepeatHud openModal];
         else if (tag == 6) [JumputiRtPvpHud openLobbyBrowserFromNative];
-        else if (tag == 7) [JumputiRtPvpHud showServerUrlDialog];
     }];
 }
 
