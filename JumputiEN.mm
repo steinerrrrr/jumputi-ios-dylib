@@ -2451,17 +2451,11 @@ static void RunDataTaskWithBootstrapRetry(id sess, SEL cmd, NSURLRequest *req, i
                 UIViewController *vc = w.rootViewController;
                 while (vc.presentedViewController) vc = vc.presentedViewController;
                 if (!vc) return;
-                NSString *msg = [NSString stringWithFormat:@"Could not reach PC Server:\n%@\n\nError: %@\n\nCheck iOS Settings -> Privacy & Security -> Local Network is ON, phone is on the same Wi-Fi, and START_RT_PVP_TEST_SERVER.bat is running.", EffectiveGameOrigin(), emsg];
-                UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"PC Server Connection" message:msg preferredStyle:UIAlertControllerStyleAlert];
-                [ac addAction:[UIAlertAction actionWithTitle:@"Change Server URL" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-                    Class hudCls = NSClassFromString(@"JumputiRtPvpHud");
-                    if (hudCls && [hudCls respondsToSelector:@selector(showServerUrlDialog)]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-                        [hudCls performSelector:@selector(showServerUrlDialog)];
-#pragma clang diagnostic pop
-                    }
-                }]];
+                NSString *msg = [NSString stringWithFormat:JSTR(
+                    @"The server is temporarily down or under maintenance.\n\nPlease check Discord for server status.\n\n(%@)",
+                    @"現在サーバーが一時的に停止しているか、メンテナンス中です。\n\nサーバー状況はDiscordでご確認ください。\n\n(%@)"
+                ), emsg];
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:JSTR(@"Server Maintenance", @"サーバーメンテナンス中") message:msg preferredStyle:UIAlertControllerStyleAlert];
                 [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
                 [vc presentViewController:ac animated:YES completion:nil];
             });
