@@ -2451,11 +2451,13 @@ static void RunDataTaskWithBootstrapRetry(id sess, SEL cmd, NSURLRequest *req, i
                 UIViewController *vc = w.rootViewController;
                 while (vc.presentedViewController) vc = vc.presentedViewController;
                 if (!vc) return;
-                NSString *msg = [NSString stringWithFormat:JSTR(
-                    @"The server is temporarily down or under maintenance.\n\nPlease check Discord for server status.\n\n(%@)",
-                    @"現在サーバーが一時的に停止しているか、メンテナンス中です。\n\nサーバー状況はDiscordでご確認ください。\n\n(%@)"
-                ), emsg];
-                UIAlertController *ac = [UIAlertController alertControllerWithTitle:JSTR(@"Server Maintenance", @"サーバーメンテナンス中") message:msg preferredStyle:UIAlertControllerStyleAlert];
+                BOOL isJa = [[[NSBundle mainBundle] objectForInfoDictionaryKey:@"JumputiLang"] isEqualToString:@"ja"];
+                NSString *title = isJa ? @"サーバーメンテナンス中" : @"Server Maintenance";
+                NSString *fmt = isJa
+                    ? @"現在サーバーが一時的に停止しているか、メンテナンス中です。\n\nサーバー状況はDiscordでご確認ください。\n\n(%@)"
+                    : @"The server is temporarily down or under maintenance.\n\nPlease check Discord for server status.\n\n(%@)";
+                NSString *msg = [NSString stringWithFormat:fmt, emsg];
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:title message:msg preferredStyle:UIAlertControllerStyleAlert];
                 [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
                 [vc presentViewController:ac animated:YES completion:nil];
             });
