@@ -2111,20 +2111,33 @@ static void EnsureMasterDatabaseReady(void) {
         NSString *curLang = JumputiIsJapaneseMode() ? @"ja" : @"en";
         NSString *savedLang = [[NSUserDefaults standardUserDefaults] stringForKey:@"JumputiMasterDbLang"];
         NSString *etagKey = JumputiIsJapaneseMode() ? @"JumputiMasterDbETag_JP" : @"JumputiMasterDbETag";
+        NSString *sizeKey = JumputiIsJapaneseMode() ? @"JumputiMasterDbRemoteSize_JP" : @"JumputiMasterDbRemoteSize";
         NSString *savedEtag = [[NSUserDefaults standardUserDefaults] stringForKey:etagKey];
+        long long savedRemoteLen = [[NSUserDefaults standardUserDefaults] objectForKey:sizeKey]
+            ? [[[NSUserDefaults standardUserDefaults] objectForKey:sizeKey] longLongValue] : -1;
         BOOL langMatches = [savedLang isEqualToString:curLang];
         BOOL localValid = (sz >= 100000000ULL) && langMatches;
+        // NOTE: AttachMasterDbIfReady() applies in-place SQLite mutations (LOGBOOK_R1_GATE / SELECTOR_18005_SYNC)
+        // that grow Library/YDS/yds_mst.db by ~28 KB. Compare against the saved remote ETag + original Content-Length
+        // so the app stops re-downloading the entire 265 MB DB on every launch.
+        BOOL etagMatches = (remoteEtag.length > 0 && [remoteEtag isEqualToString:savedEtag]);
+        BOOL sizeMatches = (remoteLen > 0) && (
+            (unsigned long long)remoteLen == sz ||
+            (etagMatches && sz >= (unsigned long long)remoteLen && (savedRemoteLen <= 0 || savedRemoteLen == remoteLen))
+        );
         BOOL headMatches = (remoteLen <= 0 && localValid) ||
-                           (langMatches && remoteLen > 0 && (unsigned long long)remoteLen == sz &&
-                            (!remoteEtag || [remoteEtag isEqualToString:savedEtag]));
+                           (langMatches && sizeMatches && (!remoteEtag || etagMatches));
 
         if (localValid && headMatches) {
             if (remoteEtag && !savedEtag) {
                 [[NSUserDefaults standardUserDefaults] setObject:remoteEtag forKey:etagKey];
             }
+            if (remoteLen > 0 && savedRemoteLen != remoteLen) {
+                [[NSUserDefaults standardUserDefaults] setObject:@(remoteLen) forKey:sizeKey];
+            }
             if (![fm fileExistsAtPath:docLocalPath]) [fm linkItemAtPath:mstPath toPath:docLocalPath error:nil];
             if (![fm fileExistsAtPath:rootPath]) [fm linkItemAtPath:mstPath toPath:rootPath error:nil];
-            JLog(@"MASTER_DB cached at %@ (%llu bytes, etag=%@)", mstPath, sz, remoteEtag ?: savedEtag ?: @"?");
+            JLog(@"MASTER_DB cached at %@ (%llu bytes, remote=%lld, etag=%@)", mstPath, sz, remoteLen, remoteEtag ?: savedEtag ?: @"?");
             dispatch_semaphore_signal(gMasterDbSem);
             return;
         }
@@ -2199,6 +2212,11 @@ static void EnsureMasterDatabaseReady(void) {
             if ((remoteLen > 0 && dlSz == (unsigned long long)remoteLen) || dlSz >= 100000000ULL) {
                 if (remoteEtag) {
                     [[NSUserDefaults standardUserDefaults] setObject:remoteEtag forKey:etagKey];
+                }
+                if (remoteLen > 0) {
+                    [[NSUserDefaults standardUserDefaults] setObject:@(remoteLen) forKey:sizeKey];
+                } else {
+                    [[NSUserDefaults standardUserDefaults] setObject:@((long long)dlSz) forKey:sizeKey];
                 }
                 [[NSUserDefaults standardUserDefaults] setObject:curLang forKey:@"JumputiMasterDbLang"];
                 [fm removeItemAtPath:mstPath error:nil];
