@@ -1490,6 +1490,12 @@ static NSString *EnsureCdnAsset(NSString *rawPath) {
     if (!gCdnCacheDir || !gCdnAssetPaths) return nil;
     NSString *rel = NormalizeAssetRelPath(rawPath);
     if (!rel) return nil;
+    if ([rel hasPrefix:@"ui/banner_quest2_"] && ![gCdnAssetPaths containsObject:rel]) {
+        NSString *bannerAlt = [@"banner/" stringByAppendingString:[rel lastPathComponent]];
+        if ([gCdnAssetPaths containsObject:bannerAlt]) {
+            rel = bannerAlt;
+        }
+    }
     if (!gStartupScanDone && [rel hasPrefix:@"quest_event_talk/"]) return nil;
     NSFileManager *fm = [NSFileManager defaultManager];
     NSString *localPath = [gCdnCacheDir stringByAppendingPathComponent:rel];
@@ -1893,8 +1899,9 @@ static void RecoverMissingPack(void *self, const std::string &packName) {
         }
         intptr_t slide = _dyld_get_image_vmaddr_slide(0);
         ssres_adddata2_fn addData = (ssres_adddata2_fn)((uintptr_t)0x10099a8e0 + (uintptr_t)slide);
+        // Pass 1: check bundled assets across ALL probes first (zero network calls / no wasted CDN_FAIL probes)
         for (NSString *rel in probes) {
-            NSString *cached = EnsureCdnAsset(rel) ?: BundleFallbackForRel(rel);
+            NSString *cached = BundleFallbackForRel(rel);
             if (cached) {
                 std::string outKey;
                 std::string sRel(rel.UTF8String);
@@ -1904,6 +1911,23 @@ static void RecoverMissingPack(void *self, const std::string &packName) {
                 if (*(uintptr_t *)((char *)self + 0x4e8) != 0) {
                     JLog(@"SSPLAYER_SETDATA_RECOVERED pack=%@ via %@", nsPack, rel);
                     break;
+                }
+            }
+        }
+        // Pass 2: only hit CDN cache/network if no bundled copy satisfied the pack
+        if (*(uintptr_t *)((char *)self + 0x4e8) == 0) {
+            for (NSString *rel in probes) {
+                NSString *cached = EnsureCdnAsset(rel);
+                if (cached) {
+                    std::string outKey;
+                    std::string sRel(rel.UTF8String);
+                    std::string emptyDir;
+                    addData(&outKey, resMgr, packName, sRel, emptyDir);
+                    orig_ssplayer_setData(self, packName);
+                    if (*(uintptr_t *)((char *)self + 0x4e8) != 0) {
+                        JLog(@"SSPLAYER_SETDATA_RECOVERED pack=%@ via %@", nsPack, rel);
+                        break;
+                    }
                 }
             }
         }
