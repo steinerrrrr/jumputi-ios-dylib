@@ -2305,26 +2305,44 @@ static void AttachMasterDbIfReady(BOOL forceCheck) {
     }
     if (tRc == 0) {
         gMstAttachedDb = db;
-        // Eliminate 80% login stall (~27s fsync storm rebuilding usr.folders / usr.unit_effect_filter).
-        // Mimisbrunnr.db (main) is strictly a local mirror re-synced from server on every login.
-        static const char *kFastPragmas[] = {
-            "PRAGMA main.synchronous = OFF",
-            "PRAGMA main.journal_mode = MEMORY",
-            "PRAGMA main.temp_store = MEMORY",
-            "PRAGMA main.cache_size = -65536",
-            "PRAGMA mst.cache_size = -65536",
-            "PRAGMA mst.mmap_size = 268435456",
-        };
-        int pOk = 0;
-        for (int i = 0; i < 6; i++) {
-            void *pStmt = NULL;
-            if (p_prep(db, kFastPragmas[i], -1, &pStmt, NULL) == 0 && pStmt) {
-                int prc = p_step(pStmt);
-                if (prc == 100 || prc == 101) pOk++;
-                p_fin(pStmt);
+        // Eliminate 80% login stall rebuilding usr.folders / usr.unit_effect_filter in Urtharbrunnr.db (schema "usr").
+        // Mimisbrunnr.db ("main") and Urtharbrunnr.db ("usr") are local caches re-synced from server on login.
+        static void *gFastPragmaDb = NULL;
+        static BOOL gUsrPragmaOk = NO;
+        void *uCheckStmt = NULL;
+        BOOL hasUsr = (p_prep(db, "SELECT 1 FROM usr.folders LIMIT 1", -1, &uCheckStmt, NULL) == 0);
+        if (uCheckStmt) p_fin(uCheckStmt);
+        if (gFastPragmaDb != db || (hasUsr && !gUsrPragmaOk)) {
+            static const char *kFastPragmas[] = {
+                "PRAGMA main.synchronous = OFF",
+                "PRAGMA main.journal_mode = MEMORY",
+                "PRAGMA main.temp_store = MEMORY",
+                "PRAGMA main.cache_size = -65536",
+                "PRAGMA usr.synchronous = OFF",
+                "PRAGMA usr.journal_mode = MEMORY",
+                "PRAGMA usr.temp_store = MEMORY",
+                "PRAGMA usr.cache_size = -65536",
+                "PRAGMA mst.cache_size = -65536",
+                "PRAGMA mst.mmap_size = 268435456",
+                "PRAGMA temp_store = MEMORY",
+            };
+            int pOk = 0;
+            int uOk = 0;
+            for (int i = 0; i < 11; i++) {
+                void *pStmt = NULL;
+                if (p_prep(db, kFastPragmas[i], -1, &pStmt, NULL) == 0 && pStmt) {
+                    int prc = p_step(pStmt);
+                    if (prc == 100 || prc == 101) {
+                        pOk++;
+                        if (i >= 4 && i <= 7) uOk++;
+                    }
+                    p_fin(pStmt);
+                }
             }
+            gFastPragmaDb = db;
+            if (hasUsr && uOk >= 3) gUsrPragmaOk = YES;
+            JLog(@"SQLITE_FAST_PRAGMA db=%p hasUsr=%d ok=%d/11 uOk=%d/4", db, hasUsr ? 1 : 0, pOk, uOk);
         }
-        JLog(@"SQLITE_FAST_PRAGMA db=%p ok=%d/6", db, pOk);
         void *uTitleStmt = NULL;
         if (p_prep(db, "UPDATE mst.title_settings SET start_date = '1970-01-01 00:00:00' WHERE end_date > '2026-01-01' AND start_date > '1970-01-01 00:00:00'", -1, &uTitleStmt, NULL) == 0 && uTitleStmt) {
             p_step(uTitleStmt);
