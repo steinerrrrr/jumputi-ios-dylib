@@ -2305,6 +2305,26 @@ static void AttachMasterDbIfReady(BOOL forceCheck) {
     }
     if (tRc == 0) {
         gMstAttachedDb = db;
+        // Eliminate 80% login stall (~27s fsync storm rebuilding usr.folders / usr.unit_effect_filter).
+        // Mimisbrunnr.db (main) is strictly a local mirror re-synced from server on every login.
+        static const char *kFastPragmas[] = {
+            "PRAGMA main.synchronous = OFF",
+            "PRAGMA main.journal_mode = MEMORY",
+            "PRAGMA main.temp_store = MEMORY",
+            "PRAGMA main.cache_size = -65536",
+            "PRAGMA mst.cache_size = -65536",
+            "PRAGMA mst.mmap_size = 268435456",
+        };
+        int pOk = 0;
+        for (int i = 0; i < 6; i++) {
+            void *pStmt = NULL;
+            if (p_prep(db, kFastPragmas[i], -1, &pStmt, NULL) == 0 && pStmt) {
+                int prc = p_step(pStmt);
+                if (prc == 100 || prc == 101) pOk++;
+                p_fin(pStmt);
+            }
+        }
+        JLog(@"SQLITE_FAST_PRAGMA db=%p ok=%d/6", db, pOk);
         void *uTitleStmt = NULL;
         if (p_prep(db, "UPDATE mst.title_settings SET start_date = '1970-01-01 00:00:00' WHERE end_date > '2026-01-01' AND start_date > '1970-01-01 00:00:00'", -1, &uTitleStmt, NULL) == 0 && uTitleStmt) {
             p_step(uTitleStmt);
