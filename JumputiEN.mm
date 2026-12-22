@@ -2060,6 +2060,154 @@ static BOOL JumputiIsJapaneseMode(void) {
 }
 static void MaybeShowAutoAssetsPrompt(void);
 
+// Blocking title-screen overlay shown ONLY while a new yds_mst.db is actively downloading.
+static UIView *gMasterDbOverlay = nil;
+static UIProgressView *gMasterDbProgress = nil;
+static UILabel *gMasterDbBytesLabel = nil;
+static UILabel *gMasterDbPctLabel = nil;
+
+static UIWindow *FindActiveAppWindowForDbOverlay(void) {
+    if (@available(iOS 13.0, *)) {
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) {
+                UIWindowScene *ws = (UIWindowScene *)scene;
+                for (UIWindow *w in ws.windows) {
+                    if (w.isKeyWindow && w != gLogWindow && !w.hidden) return w;
+                }
+                for (UIWindow *w in ws.windows) {
+                    if (w != gLogWindow && !w.hidden) return w;
+                }
+            }
+        }
+    }
+    UIWindow *kw = UIApplication.sharedApplication.keyWindow;
+    if (kw && kw != gLogWindow) return kw;
+    for (UIWindow *w in UIApplication.sharedApplication.windows) {
+        if (w != gLogWindow && !w.hidden) return w;
+    }
+    return nil;
+}
+
+static void ShowMasterDbOverlay(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gMasterDbOverlay) {
+            [gMasterDbOverlay.superview bringSubviewToFront:gMasterDbOverlay];
+            return;
+        }
+        UIWindow *win = FindActiveAppWindowForDbOverlay();
+        if (!win) return;
+        BOOL isJP = JumputiIsJapaneseMode();
+        UIView *bg = [[UIView alloc] initWithFrame:win.bounds];
+        bg.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        bg.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.68];
+        bg.userInteractionEnabled = YES;
+        bg.alpha = 0.0;
+
+        CGFloat cardW = MIN(win.bounds.size.width - 44.0, 316.0);
+        UIView *card = [[UIView alloc] initWithFrame:CGRectMake((win.bounds.size.width - cardW) * 0.5, (win.bounds.size.height - 166.0) * 0.5, cardW, 166.0)];
+        card.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleRightMargin |
+                                UIViewAutoresizingFlexibleTopMargin | UIViewAutoresizingFlexibleBottomMargin;
+        card.backgroundColor = [UIColor colorWithRed:0.08 green:0.10 blue:0.15 alpha:0.96];
+        card.layer.cornerRadius = 16.0;
+        card.layer.borderWidth = 1.0;
+        card.layer.borderColor = [UIColor colorWithRed:0.25 green:0.35 blue:0.55 alpha:0.85].CGColor;
+        card.layer.shadowColor = UIColor.blackColor.CGColor;
+        card.layer.shadowOpacity = 0.45;
+        card.layer.shadowRadius = 14.0;
+        card.layer.shadowOffset = CGSizeMake(0, 6);
+
+        UIActivityIndicatorView *spin = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleWhite];
+        spin.center = CGPointMake(30.0, 32.0);
+        [spin startAnimating];
+        [card addSubview:spin];
+
+        UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(48.0, 18.0, cardW - 64.0, 26.0)];
+        title.text = isJP ? @"データ更新中" : @"Game Data Update";
+        title.textColor = UIColor.whiteColor;
+        title.font = [UIFont boldSystemFontOfSize:17.5];
+        [card addSubview:title];
+
+        UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(20.0, 50.0, cardW - 40.0, 38.0)];
+        sub.text = isJP ? @"最新のキャラ・イベントデータを\nダウンロードしています。そのままお待ちください。"
+                        : @"Downloading latest units & events.\nPlease keep the app open.";
+        sub.textColor = [UIColor colorWithRed:0.78 green:0.84 blue:0.94 alpha:1.0];
+        sub.font = [UIFont systemFontOfSize:12.5];
+        sub.numberOfLines = 2;
+        [card addSubview:sub];
+
+        UIProgressView *pv = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+        pv.frame = CGRectMake(20.0, 102.0, cardW - 40.0, 12.0);
+        pv.progressTintColor = [UIColor colorWithRed:0.23 green:0.55 blue:0.98 alpha:1.0];
+        pv.trackTintColor = [UIColor colorWithWhite:1.0 alpha:0.16];
+        pv.layer.cornerRadius = 5.0;
+        pv.clipsToBounds = YES;
+        pv.transform = CGAffineTransformMakeScale(1.0, 2.2);
+        pv.progress = 0.0f;
+        [card addSubview:pv];
+
+        UILabel *bytesLbl = [[UILabel alloc] initWithFrame:CGRectMake(20.0, 124.0, (cardW - 40.0) * 0.56, 20.0)];
+        bytesLbl.text = isJP ? @"接続中..." : @"Connecting...";
+        bytesLbl.textColor = [UIColor colorWithWhite:0.86 alpha:1.0];
+        bytesLbl.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightMedium];
+        [card addSubview:bytesLbl];
+
+        UILabel *pctLbl = [[UILabel alloc] initWithFrame:CGRectMake(20.0 + (cardW - 40.0) * 0.56, 124.0, (cardW - 40.0) * 0.44, 20.0)];
+        pctLbl.text = @"0%";
+        pctLbl.textAlignment = NSTextAlignmentRight;
+        pctLbl.textColor = [UIColor colorWithRed:0.42 green:0.74 blue:1.0 alpha:1.0];
+        pctLbl.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightSemibold];
+        [card addSubview:pctLbl];
+
+        [bg addSubview:card];
+        [win addSubview:bg];
+        gMasterDbOverlay = bg;
+        gMasterDbProgress = pv;
+        gMasterDbBytesLabel = bytesLbl;
+        gMasterDbPctLabel = pctLbl;
+        [UIView animateWithDuration:0.18 animations:^{ bg.alpha = 1.0; }];
+    });
+}
+
+static void UpdateMasterDbOverlay(int64_t recvd, unsigned long long total, double elapsedSec) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!gMasterDbOverlay) {
+            ShowMasterDbOverlay();
+            return;
+        }
+        [gMasterDbOverlay.superview bringSubviewToFront:gMasterDbOverlay];
+        float frac = (total > 0) ? (float)((double)recvd / (double)total) : 0.0f;
+        if (frac > 0.995f) frac = 0.995f;
+        if (frac < 0.0f) frac = 0.0f;
+        [gMasterDbProgress setProgress:frac animated:YES];
+        int pct = (int)(frac * 100.0f);
+        double recvdMb = (double)recvd / (1024.0 * 1024.0);
+        double totalMb = (double)total / (1024.0 * 1024.0);
+        gMasterDbBytesLabel.text = [NSString stringWithFormat:@"%.1f / %.1f MB", recvdMb, totalMb];
+        if (elapsedSec > 0.5 && recvd > 0) {
+            double mbps = recvdMb / elapsedSec;
+            gMasterDbPctLabel.text = [NSString stringWithFormat:@"%d%% • %.1f MB/s", pct, mbps];
+        } else {
+            gMasterDbPctLabel.text = [NSString stringWithFormat:@"%d%%", pct];
+        }
+    });
+}
+
+static void HideMasterDbOverlay(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIView *v = gMasterDbOverlay;
+        gMasterDbOverlay = nil;
+        gMasterDbProgress = nil;
+        gMasterDbBytesLabel = nil;
+        gMasterDbPctLabel = nil;
+        if (!v) return;
+        [UIView animateWithDuration:0.20 animations:^{
+            v.alpha = 0.0;
+        } completion:^(BOOL finished) {
+            [v removeFromSuperview];
+        }];
+    });
+}
+
 static void EnsureMasterDatabaseReady(void) {
     gMasterDbSem = dispatch_semaphore_create(0);
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -2167,6 +2315,8 @@ static void EnsureMasterDatabaseReady(void) {
         NSURL *cdnURL = [NSURL URLWithString:[NSString stringWithFormat:dlBase, cacheBust]];
         JLog(@"MASTER_DB downloading from %@ (cur=%llu, remote=%lld, etag=%@)...", cdnURL.absoluteString, sz, remoteLen, remoteEtag ?: @"?");
         SetLogButtonTitle(@"DL 0%");
+        ShowMasterDbOverlay();
+        CFAbsoluteTime dlStartTime = CFAbsoluteTimeGetCurrent();
         NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
         cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
         cfg.timeoutIntervalForRequest = 30.0;
@@ -2189,7 +2339,7 @@ static void EnsureMasterDatabaseReady(void) {
         }];
 
         dispatch_source_t timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0));
-        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), 500 * NSEC_PER_MSEC, 100 * NSEC_PER_MSEC);
+        dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC), 250 * NSEC_PER_MSEC, 80 * NSEC_PER_MSEC);
         dispatch_source_set_event_handler(timer, ^{
             int64_t recvd = task.countOfBytesReceived;
             int64_t expected = task.countOfBytesExpectedToReceive;
@@ -2198,6 +2348,7 @@ static void EnsureMasterDatabaseReady(void) {
                 int pct = (int)((recvd * 100ULL) / denom);
                 if (pct > 99) pct = 99;
                 SetLogButtonTitle([NSString stringWithFormat:@"DL %d%%", pct]);
+                UpdateMasterDbOverlay(recvd, denom, CFAbsoluteTimeGetCurrent() - dlStartTime);
             }
         });
         dispatch_resume(timer);
@@ -2234,6 +2385,7 @@ static void EnsureMasterDatabaseReady(void) {
         } else {
             JLog(@"MASTER_DB download failed: %@", dlErr.localizedDescription ?: @"unknown");
         }
+        HideMasterDbOverlay();
         SetLogButtonTitle(@"LOG");
         dispatch_semaphore_signal(gMasterDbSem);
         dispatch_async(dispatch_get_main_queue(), ^{
