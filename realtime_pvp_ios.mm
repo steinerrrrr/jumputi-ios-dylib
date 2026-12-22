@@ -4356,35 +4356,7 @@ static std::atomic<bool> g_rt_lobby_open_in_flight{false};
 }
 
 + (void)showServerUrlDialog {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        UIViewController *vc = RtTopViewController();
-        if (!vc) return;
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:JSTR(@"PCサーバーURL", @"PC Server URL")
-                                                                   message:[NSString stringWithFormat:@"Current: %@", RtPvpServerOrigin()]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [ac addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-            tf.text = RtPvpServerOrigin();
-            tf.placeholder = @"http://127.0.0.1:18465";
-            tf.keyboardType = UIKeyboardTypeURL;
-            tf.autocapitalizationType = UITextAutocapitalizationTypeNone;
-            tf.autocorrectionType = UITextAutocorrectionTypeNo;
-        }];
-        [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"保存", @"Save") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            NSString *val = [ac.textFields.firstObject.text stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-            if ([val hasPrefix:@"http://"] || [val hasPrefix:@"https://"]) {
-                while ([val hasSuffix:@"/"]) val = [val substringToIndex:val.length - 1];
-                [[NSUserDefaults standardUserDefaults] setObject:val forKey:@"JumputiRtPvpServerUrl"];
-                [[NSUserDefaults standardUserDefaults] synchronize];
-                RtShowSimpleAlert(@"PC Server URL", [NSString stringWithFormat:@"Saved:\n%@\n\nRestart the app if boot config needs to reload.", val]);
-            }
-        }]];
-        [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"デフォルトに戻す", @"Reset Default") style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
-            [[NSUserDefaults standardUserDefaults] removeObjectForKey:@"JumputiRtPvpServerUrl"];
-            [[NSUserDefaults standardUserDefaults] synchronize];
-        }]];
-        [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"キャンセル", @"Cancel") style:UIAlertActionStyleCancel handler:nil]];
-        [vc presentViewController:ac animated:YES completion:nil];
-    });
+    // Removed for public release: server origin is fixed via Info.plist JumputiRtPvpServerOrigin.
 }
 
 + (void)createLobbyWithVisibility:(NSString *)vis {

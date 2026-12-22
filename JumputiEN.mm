@@ -6573,12 +6573,20 @@ static void AtBuildTeamInternal(AtVec<void *> *out_vec, void *info, const AutoTe
 
     ((void (*)(void))((uintptr_t)0x1013033dc + (uintptr_t)slide))();
     AtVec<void *> *owned = (AtVec<void *> *)((uintptr_t)0x102a31d18 + (uintptr_t)slide);
-    AtVec<void *> *infoPool = (AtVec<void *> *)((uint8_t *)info + 0x40);
+    AtVec<void *> *infoPool = (!dryRun && info) ? (AtVec<void *> *)((uint8_t *)info + 0x40) : nullptr;
+    auto is_valid_ptr = [](void *p) -> bool {
+        uintptr_t v = (uintptr_t)p;
+        return v >= 0x100000000ULL && v < 0x1000000000ULL && (v & 7) == 0;
+    };
     std::vector<void *> all_legal;
-    if (infoPool && infoPool->begin && infoPool->end > infoPool->begin) {
-        for (void **p = infoPool->begin; p < infoPool->end; ++p) if (*p) all_legal.push_back(*p);
-    } else if (owned && owned->begin) {
-        for (void **p = owned->begin; p < owned->end; ++p) if (*p) all_legal.push_back(*p);
+    if (infoPool && is_valid_ptr(infoPool->begin) && infoPool->end > infoPool->begin) {
+        size_t cnt = (size_t)(infoPool->end - infoPool->begin);
+        if (cnt > 20000) cnt = 0;
+        for (size_t i = 0; i < cnt; ++i) if (is_valid_ptr(infoPool->begin[i])) all_legal.push_back(infoPool->begin[i]);
+    } else if (owned && is_valid_ptr(owned->begin) && owned->end > owned->begin) {
+        size_t cnt = (size_t)(owned->end - owned->begin);
+        if (cnt > 20000) cnt = 0;
+        for (size_t i = 0; i < cnt; ++i) if (is_valid_ptr(owned->begin[i])) all_legal.push_back(owned->begin[i]);
     }
 
     int supPerSlot = *(int32_t *)((uintptr_t)0x102a319f8 + (uintptr_t)slide);
