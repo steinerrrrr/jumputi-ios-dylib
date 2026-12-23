@@ -75,6 +75,52 @@ static NSString *EffectiveGameHost(void) {
     return u.host.length > 0 ? u.host.lowercaseString : @"play.jumputien.com";
 }
 
+static NSString *IosVersionCodeString(void) {
+    static NSString *sCode = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        id v = NSBundle.mainBundle.infoDictionary[@"JumputiVersionCode"];
+        NSInteger n = [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 1;
+        if (n < 1) n = 1;
+        sCode = [NSString stringWithFormat:@"%ld", (long)n];
+    });
+    return sCode;
+}
+
+static NSString *IosClientHeaderValue(void) {
+    return [@"iOS/" stringByAppendingString:IosVersionCodeString()];
+}
+
+static void ShowForcedUpdateDialog(NSString *verLabel);
+
+static void HandleUpgradeRequiredIfNeeded(NSInteger statusCode, NSData *data) {
+    if (statusCode != 426) return;
+    NSString *verLabel = nil;
+    if (data.length > 0) {
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSDictionary *d = (NSDictionary *)obj;
+            if ([d[@"required_version_name"] isKindOfClass:[NSString class]] && [d[@"required_version_name"] length] > 0) {
+                verLabel = d[@"required_version_name"];
+            } else if ([d[@"version_name"] isKindOfClass:[NSString class]] && [d[@"version_name"] length] > 0) {
+                verLabel = d[@"version_name"];
+            } else if ([d[@"required_version"] respondsToSelector:@selector(integerValue)]) {
+                verLabel = [NSString stringWithFormat:@"v%ld", (long)[d[@"required_version"] integerValue]];
+            } else if ([d[@"min_version"] respondsToSelector:@selector(integerValue)]) {
+                verLabel = [NSString stringWithFormat:@"v%ld", (long)[d[@"min_version"] integerValue]];
+            } else if ([d[@"version_code"] respondsToSelector:@selector(integerValue)]) {
+                verLabel = [NSString stringWithFormat:@"v%ld", (long)[d[@"version_code"] integerValue]];
+            }
+        }
+    }
+    if (verLabel.length == 0) {
+        BOOL isJa = [NSBundle.mainBundle.infoDictionary[@"JumputiLang"] isEqualToString:@"ja"];
+        verLabel = isJa ? @"最新版" : @"latest";
+    }
+    JLog(@"UPGRADE_REQUIRED 426 ver=%@", verLabel);
+    ShowForcedUpdateDialog(verLabel);
+}
+
 static NSString *GetSavedSdkToken(void) {
     if (gSdkToken.length > 0) return gSdkToken;
     NSString *s = [[NSUserDefaults standardUserDefaults] stringForKey:@"JumputiSdkToken"];
@@ -99,7 +145,8 @@ static NSDictionary *OnlinePostJsonSync(NSString *path, NSDictionary *body, NSSt
     req.HTTPMethod = @"POST";
     [req setValue:@"application/json; charset=utf-8" forHTTPHeaderField:@"Content-Type"];
     [req setValue:@"application/json" forHTTPHeaderField:@"Accept"];
-    [req setValue:@"51" forHTTPHeaderField:@"X-Jumputi-App-Version"];
+    [req setValue:IosVersionCodeString() forHTTPHeaderField:@"X-Jumputi-App-Version"];
+    [req setValue:IosClientHeaderValue() forHTTPHeaderField:@"X-Jumputi-Client"];
     [req setValue:@"1" forHTTPHeaderField:@"X-Jumputi-Internal"];
     NSString *did = [[NSUserDefaults standardUserDefaults] stringForKey:@"JumputiOnlineDeviceId"];
     NSString *dtok = [[NSUserDefaults standardUserDefaults] stringForKey:@"JumputiOnlineDeviceToken"];
@@ -121,6 +168,7 @@ static NSDictionary *OnlinePostJsonSync(NSString *path, NSDictionary *body, NSSt
     __block NSDictionary *resObj = nil;
     [[sOnlineSess dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         if ([resp isKindOfClass:[NSHTTPURLResponse class]]) status = ((NSHTTPURLResponse *)resp).statusCode;
+        if (status == 426) HandleUpgradeRequiredIfNeeded(status, data);
         if (data.length > 0) {
             id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if ([obj isKindOfClass:[NSDictionary class]]) resObj = obj;
@@ -479,13 +527,14 @@ static NSURLRequest *RewriteRequest(NSURLRequest *req) {
     NSURL *rewritten = RewriteURL(orig);
     BOOL urlChanged = ![rewritten isEqual:orig];
     NSString *finalUrl = rewritten.absoluteString ?: @"";
+    BOOL isTargetHost = [rewritten.host.lowercaseString isEqualToString:@"play.jumputien.com"] || [rewritten.host.lowercaseString isEqualToString:EffectiveGameHost()];
     BOOL isGamePost = [req.HTTPMethod isEqualToString:@"POST"] &&
-                      ([rewritten.host.lowercaseString isEqualToString:@"play.jumputien.com"] || [rewritten.host.lowercaseString isEqualToString:EffectiveGameHost()]) &&
+                      isTargetHost &&
                       [rewritten.path hasPrefix:@"/v2_0_2/"];
+    BOOL isOnlineOrGame = isTargetHost && ([rewritten.path hasPrefix:@"/online/"] || isGamePost);
     BOOL needsOpId = isGamePost && ![req valueForHTTPHeaderField:@"X-Jumputi-Operation-Id"];
-    BOOL needsAppVer = ([rewritten.host.lowercaseString isEqualToString:@"play.jumputien.com"] || [rewritten.host.lowercaseString isEqualToString:EffectiveGameHost()]) &&
-                       [rewritten.path hasPrefix:@"/online/"] &&
-                       ![req valueForHTTPHeaderField:@"X-Jumputi-App-Version"];
+    BOOL needsAppVer = isOnlineOrGame && ![req valueForHTTPHeaderField:@"X-Jumputi-App-Version"];
+    BOOL needsClientHdr = isOnlineOrGame && ![req valueForHTTPHeaderField:@"X-Jumputi-Client"];
 
     NSData *newBody = nil;
     if (isGamePost && req.HTTPBody.length > 0) {
@@ -554,7 +603,7 @@ static NSURLRequest *RewriteRequest(NSURLRequest *req) {
         JLog(@"REQ_BODY %@ -> %@", finalUrl, bodyStr ?: @"<non-utf8>");
     }
 
-    if (!urlChanged && !needsOpId && !needsAppVer && !newBody) {
+    if (!urlChanged && !needsOpId && !needsAppVer && !needsClientHdr && !newBody) {
         if (!ShouldSkipHost(orig.host) || [orig.host.lowercaseString containsString:@"jumputien.com"]) {
             JLog(@"PASS %@ %@", req.HTTPMethod ?: @"GET", orig.absoluteString);
         }
@@ -571,7 +620,10 @@ static NSURLRequest *RewriteRequest(NSURLRequest *req) {
         [mut setValue:opId forHTTPHeaderField:@"X-Jumputi-Operation-Id"];
     }
     if (needsAppVer) {
-        [mut setValue:@"51" forHTTPHeaderField:@"X-Jumputi-App-Version"];
+        [mut setValue:IosVersionCodeString() forHTTPHeaderField:@"X-Jumputi-App-Version"];
+    }
+    if (needsClientHdr) {
+        [mut setValue:IosClientHeaderValue() forHTTPHeaderField:@"X-Jumputi-Client"];
     }
     if (isGamePost && ![req valueForHTTPHeaderField:@"X-Jumputi-Internal"] &&
         ([rewritten.path isEqualToString:@"/v2_0_2/auth/login"] || [rewritten.path isEqualToString:@"/v2_0_2/auth/verify_user"])) {
@@ -1062,6 +1114,7 @@ static void hook_connDidReceiveResponse(id self, SEL _cmd, NSURLConnection *conn
     NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
     NSString *urlStr = conn.currentRequest.URL.absoluteString ?: @"?";
     JLog(@"CONN_RESP %ld %@", (long)code, urlStr);
+    if (code == 426) HandleUpgradeRequiredIfNeeded(code, nil);
     if (ShouldBufferConnURL(urlStr)) {
         NSValue *key = [NSValue valueWithPointer:(__bridge const void *)conn];
         @synchronized (gHookLock) {
@@ -2676,6 +2729,7 @@ static void RunDataTaskWithBootstrapRetry(id sess, SEL cmd, NSURLRequest *req, i
     void (^wrapped)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
         JLog(@"RESP %ld %@ (bytes=%lu err=%@ try=%d)", (long)code, urlStr, (unsigned long)data.length, err.localizedDescription ?: @"none", attempt);
+        if (code == 426) HandleUpgradeRequiredIfNeeded(code, data);
         if (isBootstrap && (err != nil || code <= 0 || code >= 500) && attempt < 3) {
             double delay = (double)(attempt + 1) * 1.2;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -2731,6 +2785,7 @@ static NSURLSessionDataTask *hook_dataTaskWithRequestCompletion(id self, SEL _cm
         void (^wrapped)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *resp, NSError *err) {
             NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
             JLog(@"RESP %ld %@ (bytes=%lu err=%@ try=0)", (long)code, urlStr, (unsigned long)data.length, err.localizedDescription ?: @"none");
+            if (code == 426) HandleUpgradeRequiredIfNeeded(code, data);
             if (err != nil || code <= 0 || code >= 500) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                     RunDataTaskWithBootstrapRetry(self, _cmd, newReq, 1, handler);
@@ -2745,6 +2800,7 @@ static NSURLSessionDataTask *hook_dataTaskWithRequestCompletion(id self, SEL _cm
     void (^wrapped)(NSData *, NSURLResponse *, NSError *) = ^(NSData *data, NSURLResponse *resp, NSError *err) {
         NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
         JLog(@"RESP %ld %@ (bytes=%lu err=%@)", (long)code, urlStr, (unsigned long)data.length, err.localizedDescription ?: @"none");
+        if (code == 426) HandleUpgradeRequiredIfNeeded(code, data);
         NSData *outData = data;
         NSURLResponse *outResp = resp;
         if (([urlStr containsString:@"/tracking/"] || [urlStr containsString:@"/v2/event"] || [urlStr containsString:@"/v2/common/"] || [urlStr containsString:@"/v2/profile"] || [urlStr containsString:@"/promotion-channel/"]) && code != 200) {
@@ -5368,22 +5424,36 @@ static UIButton *gAccountPill = nil;
 
 static void CheckIosAppUpdateInGame(void);
 
-static void ShowForcedUpdateDialog(NSString *verLabel, NSString *dlUrlStr) {
+static void ShowForcedUpdateDialog(NSString *verLabel) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        static BOOL sShown = NO;
+        if (sShown) return;
         UIViewController *vc = gLogWindow ? gLogWindow.rootViewController : nil;
+        if (!vc) {
+            for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+                if ([s isKindOfClass:[UIWindowScene class]]) {
+                    for (UIWindow *w in ((UIWindowScene *)s).windows) {
+                        if (w.rootViewController) { vc = w.rootViewController; break; }
+                    }
+                    if (vc) break;
+                }
+            }
+        }
         while (vc.presentedViewController) vc = vc.presentedViewController;
-        if (!vc) return;
-        NSString *msg = [NSString stringWithFormat:JSTR(@"必須アップデート (%@) が利用可能です。オンラインモードを続けるには更新してください。", @"A required update (%@) is available. Please update to continue playing Online Mode."), verLabel ?: @""];
+        if (!vc) {
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                ShowForcedUpdateDialog(verLabel);
+            });
+            return;
+        }
+        sShown = YES;
+        NSString *msg = [NSString stringWithFormat:
+            JSTR(@"必須アップデート (%@) が利用可能です。オンラインプレイを続けるには、最新のIPAをダウンロードして現在のアプリに上書きサイドロードしてください。\n\n新しいIPAはDiscordから取得してください。",
+                 @"A required update (%@) is available. Please download the latest IPA and sideload it over your current app to keep playing online.\n\nHead to Discord to get the new IPA."),
+            verLabel ?: @""];
         UIAlertController *ac = [UIAlertController alertControllerWithTitle:JSTR(@"アップデートが必要です", @"Update Required")
                                                                        message:msg
                                                                 preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"今すぐ更新", @"Update Now") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            NSURL *u = dlUrlStr.length > 0 ? [NSURL URLWithString:dlUrlStr] : nil;
-            if (u) {
-                [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
-            }
-            ShowForcedUpdateDialog(verLabel, dlUrlStr);
-        }]];
         [vc presentViewController:ac animated:YES completion:nil];
     });
 }
@@ -5411,9 +5481,7 @@ static void CheckIosAppUpdateInGame(void) {
             ? [NSBundle.mainBundle.infoDictionary[@"JumputiVersionCode"] integerValue] : 1;
         if (remoteCode > localCode) {
             NSString *verLabel = [j[@"version_name"] isKindOfClass:[NSString class]] ? j[@"version_name"] : [NSString stringWithFormat:@"v%ld", (long)remoteCode];
-            NSString *dlUrl = [j[@"ipa_url"] isKindOfClass:[NSString class]] ? j[@"ipa_url"]
-                : ([j[@"download_url"] isKindOfClass:[NSString class]] ? j[@"download_url"] : @"https://jumputien.com");
-            ShowForcedUpdateDialog(verLabel, dlUrl);
+            ShowForcedUpdateDialog(verLabel);
         }
     }] resume];
 }
