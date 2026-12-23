@@ -521,71 +521,6 @@ static NSInteger ExtractJsonIntField(NSString *s, NSString *key) {
     return (NSInteger)strtol(s.UTF8String + NSMaxRange(r), NULL, 10);
 }
 
-static UIWindow *gGuildRaidGuardWin = nil;
-static NSInteger gGuildRaidGuardSeq = 0;
-
-static void LogGuildRaidDeckState(const char *tag) {
-    intptr_t sld = _dyld_get_image_vmaddr_slide(0);
-    auto vecSize = [&](uintptr_t va, int *nullsOut) -> long {
-        void **p = (void **)(va + (uintptr_t)sld);
-        void **beg = (void **)p[0];
-        void **end = (void **)p[1];
-        if (!beg || !end || end < beg) { if (nullsOut) *nullsOut = -1; return -1; }
-        ptrdiff_t n = end - beg;
-        if (n < 0 || n > 200) { if (nullsOut) *nullsOut = -2; return (long)n; }
-        int nulls = 0;
-        for (ptrdiff_t i = 0; i < n; ++i) if (!beg[i]) nulls++;
-        if (nullsOut) *nullsOut = nulls;
-        return (long)n;
-    };
-    int nr = 0, nn = 0, np = 0, na = 0;
-    long sr = vecSize(0x102a31c78, &nr);
-    long sn = vecSize(0x102a31c98, &nn);
-    long sp = vecSize(0x102a31cb8, &np);
-    long sa = vecSize(0x102a31cd8, &na);
-    int32_t dNorm = *(int32_t *)(0x102a31890 + (uintptr_t)sld);
-    int32_t dRaid = *(int32_t *)(0x102a31894 + (uintptr_t)sld);
-    uint8_t f6f8 = *(uint8_t *)(0x102a316f8 + (uintptr_t)sld);
-    JLog(@"GR_DECK[%s] raid=%ld(n=%d) norm=%ld(n=%d) pvp=%ld(n=%d) alt=%ld(n=%d) dNorm=%d dRaid=%d f6f8=%u",
-         tag, sr, nr, sn, nn, sp, np, sa, na, dNorm, dRaid, (unsigned)f6f8);
-}
-
-static void BeginGuildRaidTouchGuard(double holdSeconds) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        gGuildRaidGuardSeq++;
-        NSInteger mySeq = gGuildRaidGuardSeq;
-        if (!gGuildRaidGuardWin) {
-            UIWindowScene *scene = nil;
-            if (@available(iOS 13.0, *)) {
-                for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-                    if ([s isKindOfClass:[UIWindowScene class]] && s.activationState == UISceneActivationStateForegroundActive) {
-                        scene = (UIWindowScene *)s;
-                        break;
-                    }
-                }
-            }
-            UIWindow *w = nil;
-            if (@available(iOS 13.0, *)) {
-                if (scene) w = [[UIWindow alloc] initWithWindowScene:scene];
-            }
-            if (!w) w = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-            w.windowLevel = UIWindowLevelAlert + 40;
-            w.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
-            w.userInteractionEnabled = YES;
-            UIViewController *vc = [[UIViewController alloc] init];
-            vc.view.backgroundColor = UIColor.clearColor;
-            w.rootViewController = vc;
-            gGuildRaidGuardWin = w;
-        }
-        gGuildRaidGuardWin.hidden = NO;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(holdSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (gGuildRaidGuardSeq == mySeq && gGuildRaidGuardWin) {
-                gGuildRaidGuardWin.hidden = YES;
-            }
-        });
-    });
-}
-
 static NSURLRequest *RewriteRequest(NSURLRequest *req) {
     if (!req || !req.URL) return req;
     NSURL *orig = req.URL;
@@ -666,12 +601,6 @@ static NSURLRequest *RewriteRequest(NSURLRequest *req) {
         NSString *bodyStr = [[NSString alloc] initWithData:logData encoding:NSUTF8StringEncoding];
         if (bodyStr.length > 2000) bodyStr = [bodyStr substringToIndex:2000];
         JLog(@"REQ_BODY %@ -> %@", finalUrl, bodyStr ?: @"<non-utf8>");
-    }
-
-    if (isGamePost && ([rewritten.path isEqualToString:@"/v2_0_2/guild/raid/boss_detail"] ||
-                       [rewritten.path isEqualToString:@"/v2_0_2/common/photon/guild_photon_server"])) {
-        LogGuildRaidDeckState([rewritten.path containsString:@"boss_detail"] ? "req_detail" : "req_photon");
-        BeginGuildRaidTouchGuard(4.0);
     }
 
     if (!urlChanged && !needsOpId && !needsAppVer && !needsClientHdr && !newBody) {
@@ -2745,10 +2674,6 @@ static void hook_connDidFinishLoading(id self, SEL _cmd, NSURLConnection *conn) 
     }
     IMP orig = GetOrigIMP(self, _cmd);
     if (orig) ((void (*)(id, SEL, NSURLConnection *))orig)(self, _cmd, conn);
-    if ([urlStr containsString:@"/v2_0_2/common/photon/guild_photon_server"]) {
-        LogGuildRaidDeckState("resp_photon");
-        BeginGuildRaidTouchGuard(0.65);
-    }
     if ([urlStr containsString:@"/auth/version"]) PrewarmLaunchGrantAsync();
     if ([urlStr containsString:@"/player/status"]) {
         gStartupScanDone = YES;
@@ -2762,10 +2687,6 @@ static void hook_connDidFail(id self, SEL _cmd, NSURLConnection *conn, NSError *
     NSValue *key = [NSValue valueWithPointer:(__bridge const void *)conn];
     @synchronized (gHookLock) { [gConnBuffers removeObjectForKey:key]; }
     NSString *failUrl = conn.currentRequest.URL.absoluteString ?: @"?";
-    if ([failUrl containsString:@"/v2_0_2/guild/raid/boss_detail"] ||
-        [failUrl containsString:@"/v2_0_2/common/photon/guild_photon_server"]) {
-        BeginGuildRaidTouchGuard(0.15);
-    }
     JLog(@"CONN_ERR %@ err=%@", failUrl, err.localizedDescription);
     IMP orig = GetOrigIMP(self, _cmd);
     if (orig) ((void (*)(id, SEL, NSURLConnection *, NSError *))orig)(self, _cmd, conn, err);
