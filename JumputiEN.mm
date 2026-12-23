@@ -521,6 +521,45 @@ static NSInteger ExtractJsonIntField(NSString *s, NSString *key) {
     return (NSInteger)strtol(s.UTF8String + NSMaxRange(r), NULL, 10);
 }
 
+static UIWindow *gGuildRaidGuardWin = nil;
+static NSInteger gGuildRaidGuardSeq = 0;
+
+static void BeginGuildRaidTouchGuard(double holdSeconds) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        gGuildRaidGuardSeq++;
+        NSInteger mySeq = gGuildRaidGuardSeq;
+        if (!gGuildRaidGuardWin) {
+            UIWindowScene *scene = nil;
+            if (@available(iOS 13.0, *)) {
+                for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+                    if ([s isKindOfClass:[UIWindowScene class]] && s.activationState == UISceneActivationStateForegroundActive) {
+                        scene = (UIWindowScene *)s;
+                        break;
+                    }
+                }
+            }
+            UIWindow *w = nil;
+            if (@available(iOS 13.0, *)) {
+                if (scene) w = [[UIWindow alloc] initWithWindowScene:scene];
+            }
+            if (!w) w = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+            w.windowLevel = UIWindowLevelAlert + 40;
+            w.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.01];
+            w.userInteractionEnabled = YES;
+            UIViewController *vc = [[UIViewController alloc] init];
+            vc.view.backgroundColor = UIColor.clearColor;
+            w.rootViewController = vc;
+            gGuildRaidGuardWin = w;
+        }
+        gGuildRaidGuardWin.hidden = NO;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(holdSeconds * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            if (gGuildRaidGuardSeq == mySeq && gGuildRaidGuardWin) {
+                gGuildRaidGuardWin.hidden = YES;
+            }
+        });
+    });
+}
+
 static NSURLRequest *RewriteRequest(NSURLRequest *req) {
     if (!req || !req.URL) return req;
     NSURL *orig = req.URL;
@@ -601,6 +640,11 @@ static NSURLRequest *RewriteRequest(NSURLRequest *req) {
         NSString *bodyStr = [[NSString alloc] initWithData:logData encoding:NSUTF8StringEncoding];
         if (bodyStr.length > 2000) bodyStr = [bodyStr substringToIndex:2000];
         JLog(@"REQ_BODY %@ -> %@", finalUrl, bodyStr ?: @"<non-utf8>");
+    }
+
+    if (isGamePost && ([rewritten.path isEqualToString:@"/v2_0_2/guild/raid/boss_detail"] ||
+                       [rewritten.path isEqualToString:@"/v2_0_2/common/photon/guild_photon_server"])) {
+        BeginGuildRaidTouchGuard(4.0);
     }
 
     if (!urlChanged && !needsOpId && !needsAppVer && !needsClientHdr && !newBody) {
@@ -2674,6 +2718,9 @@ static void hook_connDidFinishLoading(id self, SEL _cmd, NSURLConnection *conn) 
     }
     IMP orig = GetOrigIMP(self, _cmd);
     if (orig) ((void (*)(id, SEL, NSURLConnection *))orig)(self, _cmd, conn);
+    if ([urlStr containsString:@"/v2_0_2/common/photon/guild_photon_server"]) {
+        BeginGuildRaidTouchGuard(0.65);
+    }
     if ([urlStr containsString:@"/auth/version"]) PrewarmLaunchGrantAsync();
     if ([urlStr containsString:@"/player/status"]) {
         gStartupScanDone = YES;
@@ -2686,7 +2733,12 @@ static void hook_connDidFinishLoading(id self, SEL _cmd, NSURLConnection *conn) 
 static void hook_connDidFail(id self, SEL _cmd, NSURLConnection *conn, NSError *err) {
     NSValue *key = [NSValue valueWithPointer:(__bridge const void *)conn];
     @synchronized (gHookLock) { [gConnBuffers removeObjectForKey:key]; }
-    JLog(@"CONN_ERR %@ err=%@", conn.currentRequest.URL.absoluteString ?: @"?", err.localizedDescription);
+    NSString *failUrl = conn.currentRequest.URL.absoluteString ?: @"?";
+    if ([failUrl containsString:@"/v2_0_2/guild/raid/boss_detail"] ||
+        [failUrl containsString:@"/v2_0_2/common/photon/guild_photon_server"]) {
+        BeginGuildRaidTouchGuard(0.15);
+    }
+    JLog(@"CONN_ERR %@ err=%@", failUrl, err.localizedDescription);
     IMP orig = GetOrigIMP(self, _cmd);
     if (orig) ((void (*)(id, SEL, NSURLConnection *, NSError *))orig)(self, _cmd, conn, err);
 }
