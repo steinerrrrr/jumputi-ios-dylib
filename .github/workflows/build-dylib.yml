@@ -42,3 +42,31 @@ jobs:
         with:
           name: JumputiEN-dylib
           path: JumputiEN.dylib
+
+      - name: Compile JumputiEN_nortpvp.dylib (arm64 iOS, NO_RT_PVP)
+        run: |
+          SDK_PATH=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang++ -arch arm64 \
+            -isysroot "$SDK_PATH" \
+            -miphoneos-version-min=12.0 \
+            -dynamiclib \
+            -fobjc-arc \
+            -DNO_RT_PVP=1 \
+            -install_name "@executable_path/Frameworks/JumputiEN.dylib" \
+            -framework Foundation \
+            -framework UIKit \
+            -framework CoreGraphics \
+            -framework Security \
+            -framework CFNetwork \
+            -lz \
+            -O2 \
+            JumputiEN.mm \
+            -o JumputiEN_nortpvp.dylib
+          file JumputiEN_nortpvp.dylib
+          otool -L JumputiEN_nortpvp.dylib
+
+      - name: Upload JumputiEN_nortpvp.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: JumputiEN-nortpvp-dylib
+          path: JumputiEN_nortpvp.dylib

@@ -34,6 +34,9 @@ static std::string gLocalPlayerName;
 static void JLog(NSString *fmt, ...) NS_FORMAT_FUNCTION(1, 2);
 
 static BOOL RtPvpEnabled(void) {
+#if defined(NO_RT_PVP)
+    return NO;
+#else
     static BOOL sEnabled = NO;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
@@ -41,9 +44,13 @@ static BOOL RtPvpEnabled(void) {
         sEnabled = [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO;
     });
     return sEnabled;
+#endif
 }
 
 static NSString *RtPvpServerOrigin(void) {
+#if defined(NO_RT_PVP)
+    return kTargetOrigin;
+#else
     NSString *ov = [[NSUserDefaults standardUserDefaults] stringForKey:@"JumputiRtPvpServerUrl"];
     if (ov.length > 8 && ([ov hasPrefix:@"http://"] || [ov hasPrefix:@"https://"])) {
         while ([ov hasSuffix:@"/"]) ov = [ov substringToIndex:ov.length - 1];
@@ -56,6 +63,7 @@ static NSString *RtPvpServerOrigin(void) {
         return s;
     }
     return @"http://127.0.0.1:18465";
+#endif
 }
 
 static NSString *EffectiveGameOrigin(void) {
@@ -5258,7 +5266,9 @@ static UIButton *gAccountPill = nil;
 }
 @end
 
+#if !defined(NO_RT_PVP)
 #include "realtime_pvp_ios.mm"
+#endif
 
 @interface JumputiMenuModalVC : UIViewController
 @end
@@ -5316,9 +5326,11 @@ static UIButton *gAccountPill = nil;
         @{@"title": coopTitle, @"color": [UIColor colorWithRed:0xE2/255.0 green:0xE8/255.0 blue:0xF0/255.0 alpha:1.0], @"tag": @4},
         @{@"title": repTitle, @"color": [UIColor colorWithRed:0x4A/255.0 green:0xDE/255.0 blue:0x80/255.0 alpha:1.0], @"tag": @5},
     ] mutableCopy];
+#if !defined(NO_RT_PVP)
     if (RtPvpEnabled()) {
         [items addObject:@{@"title": JSTR(@"リアルタイム対戦", @"Real-Time PvP"), @"color": [UIColor colorWithRed:0xF5/255.0 green:0xC5/255.0 blue:0x42/255.0 alpha:1.0], @"tag": @6}];
     }
+#endif
     for (NSUInteger i = 0; i < items.count; i++) {
         NSDictionary *it = items[i];
         UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -5345,7 +5357,9 @@ static UIButton *gAccountPill = nil;
         else if (tag == 3) [JumputiInventoryHud openModal];
         else if (tag == 4) [JumputiCoopHud openModal];
         else if (tag == 5) [JumputiAutoRepeatHud openModal];
+#if !defined(NO_RT_PVP)
         else if (tag == 6) [JumputiRtPvpHud openLobbyBrowserFromNative];
+#endif
     }];
 }
 
@@ -5456,7 +5470,9 @@ static void CheckIosAppUpdateInGame(void) {
         [JumputiAutoRepeatHud installInWindow:win];
         [JumputiAssetsHud installInWindow:win];
         [JumputiAccountHud installInWindow:win];
+#if !defined(NO_RT_PVP)
         [JumputiRtPvpHud installInWindow:win];
+#endif
 
         // Re-install after NeloInit so Nelo doesn't swallow our crash report
         InstallCrashHandlers();
@@ -7699,6 +7715,7 @@ static void JumputiENInit(void) {
     InstallSSPlayerHooks();
     InstallAutoRepeatHooks();
     InstallAutoTeamHooks();
+#if !defined(NO_RT_PVP)
     InstallRealtimePvpHooks();
     if (RtPvpEnabled()) {
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -7713,6 +7730,7 @@ static void JumputiENInit(void) {
             }
         });
     }
+#endif
     EnsureMasterDatabaseReady();
     JLog(@"JumputiEN v0.74 initialized (bundle=%@ rtpvp=%d)", NSBundle.mainBundle.bundleIdentifier, RtPvpEnabled() ? 1 : 0);
     for (int delaySec : {2, 5, 12}) {
@@ -7721,5 +7739,7 @@ static void JumputiENInit(void) {
         });
     }
     [JumputiLogOverlay install];
+#if !defined(NO_RT_PVP)
     [JumputiRtPvpHud installIfNeeded];
+#endif
 }
