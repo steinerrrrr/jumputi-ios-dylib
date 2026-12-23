@@ -5587,9 +5587,6 @@ static NSString *BuildDiagnosticReport(BOOL previewOnly) {
     UIAlertController *ac = [UIAlertController alertControllerWithTitle:JSTR(@"Jumputi 診断ログ", @"JumputiEN Diagnostic Log")
                                                                    message:preview
                                                             preferredStyle:UIAlertControllerStyleAlert];
-    [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"全文コピー", @"Copy Full") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        UIPasteboard.generalPasteboard.string = BuildDiagnosticReport(NO);
-    }]];
     [ac addAction:[UIAlertAction actionWithTitle:JSTR(@"出力 (.txt)", @"Export (.txt)") style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
         NSString *fullText = BuildDiagnosticReport(NO);
         NSString *path = [NSTemporaryDirectory() stringByAppendingPathComponent:@"jumputi_ios_diagnostic.txt"];
