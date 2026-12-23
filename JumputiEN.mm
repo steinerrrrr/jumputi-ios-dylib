@@ -5192,7 +5192,7 @@ static UIButton *gAccountPill = nil;
         NSString *pw = ac.textFields[0].text ?: @"";
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSInteger st = 0;
-            NSDictionary *res = OnlinePostJsonSync(@"/online/account/regenerate_recovery_key", @{@"password": pw}, nil, &st);
+            NSDictionary *res = OnlinePostJsonSync(@"/online/account/regenerate_recovery_key", @{@"current_password": pw}, nil, &st);
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (st == 200 && res[@"recovery_key"]) {
                     NSString *rk = res[@"recovery_key"];
