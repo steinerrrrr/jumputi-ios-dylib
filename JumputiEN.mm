@@ -1326,6 +1326,10 @@ static NSString *NormalizeAssetRelPath(NSString *p) {
     if ([p hasPrefix:@"ss_character_motioncommon/"]) {
         p = [@"ss_character_motion/common/" stringByAppendingString:[p substringFromIndex:26]];
     }
+    NSString *ceSkillPrefix = @"sprite_studio/chara_effect/common/skilleffect/";
+    if ([p hasPrefix:ceSkillPrefix]) {
+        p = [@"ss_character_motion/common/skilleffect/" stringByAppendingString:[p substringFromIndex:ceSkillPrefix.length]];
+    }
     if ([p hasPrefix:@"bt_quest_koma_talk_"] || [p hasPrefix:@"comic_command_"]) {
         p = [@"quest_event_talk/" stringByAppendingString:p];
     }
