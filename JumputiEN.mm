@@ -14,6 +14,7 @@
 #include <zlib.h>
 #import <UIKit/UIKit.h>
 #import <CommonCrypto/CommonHMAC.h>
+#import <CommonCrypto/CommonDigest.h>
 #import <objc/runtime.h>
 #import <execinfo.h>
 #import <pthread.h>
@@ -93,6 +94,170 @@ static NSString *IosClientHeaderValue(void) {
 
 static void ShowForcedUpdateDialog(NSString *verLabel);
 
+static std::atomic<BOOL> gForceKillTriggered{false};
+static std::atomic<BOOL> gForceKillBaselineSet{false};
+static std::atomic<int64_t> gForceKillBaselineEpoch{0};
+static std::atomic<BOOL> gForceKillMonitorStarted{false};
+static NSTimer *gForceKillTimer = nil;
+
+static void TriggerForceKillAlert(NSString *msg) {
+    bool expected = false;
+    if (!gForceKillTriggered.compare_exchange_strong(expected, true)) return;
+    BOOL isJa = [NSBundle.mainBundle.infoDictionary[@"JumputiLang"] isEqualToString:@"ja"];
+    NSString *finalMsg = (msg.length > 0)
+        ? msg
+        : (isJa ? @"サーバーからサインアウトされました。アプリを再起動してください。"
+                : @"You were signed out by the server. Please reopen the app.");
+    JLog(@"FORCE_KILL triggering remote exit msg=%@", finalMsg);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gForceKillTimer) {
+            [gForceKillTimer invalidate];
+            gForceKillTimer = nil;
+        }
+        __block void (^presentFn)(int) = nil;
+        presentFn = ^(int tries) {
+            UIViewController *vc = nil;
+            for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+                if ([s isKindOfClass:[UIWindowScene class]]) {
+                    for (UIWindow *w in ((UIWindowScene *)s).windows) {
+                        if (w.rootViewController && !w.hidden) { vc = w.rootViewController; break; }
+                    }
+                    if (vc) break;
+                }
+            }
+            while (vc.presentedViewController) vc = vc.presentedViewController;
+            if (!vc && tries < 10) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.25 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                    presentFn(tries + 1);
+                });
+                return;
+            }
+            if (vc) {
+                UIAlertController *ac = [UIAlertController alertControllerWithTitle:(isJa ? @"サインアウト" : @"Signed Out")
+                                                                            message:finalMsg
+                                                                     preferredStyle:UIAlertControllerStyleAlert];
+                [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+                    (void)a;
+                    exit(0);
+                }]];
+                [vc presentViewController:ac animated:YES completion:nil];
+            }
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                exit(0);
+            });
+        };
+        presentFn(0);
+    });
+}
+
+static void CheckForceKillFromResponse(NSURLResponse *resp, NSData *data) {
+    if (gForceKillTriggered.load()) return;
+    NSString *msg = nil;
+    BOOL killHit = NO;
+    if ([resp isKindOfClass:[NSHTTPURLResponse class]]) {
+        NSHTTPURLResponse *hr = (NSHTTPURLResponse *)resp;
+        NSString *hdrVal = [hr valueForHTTPHeaderField:@"X-Jumputi-Force-Kill"];
+        if (hdrVal && ([hdrVal isEqualToString:@"1"] || [hdrVal.lowercaseString isEqualToString:@"true"])) {
+            killHit = YES;
+        }
+        NSString *hdrMsg = [hr valueForHTTPHeaderField:@"X-Jumputi-Force-Kill-Message"];
+        if (hdrMsg.length > 0) msg = hdrMsg;
+    }
+    if (data.length > 0 && data.length < 65536) {
+        const uint8_t *bytes = (const uint8_t *)data.bytes;
+        size_t i = 0;
+        while (i < data.length && (bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r' || bytes[i] == '\n')) i++;
+        if (i < data.length && bytes[i] == '{') {
+            id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+            if ([obj isKindOfClass:[NSDictionary class]]) {
+                NSDictionary *d = (NSDictionary *)obj;
+                id fk = d[@"force_kill"];
+                if ([fk isKindOfClass:[NSNumber class]] && [(NSNumber *)fk boolValue]) {
+                    killHit = YES;
+                }
+                if ([d[@"force_kill_message"] isKindOfClass:[NSString class]] && [d[@"force_kill_message"] length] > 0) {
+                    msg = d[@"force_kill_message"];
+                }
+            }
+        }
+    }
+    if (killHit) TriggerForceKillAlert(msg);
+}
+
+static void PollClientStatusForForceKill(void) {
+    if (gForceKillTriggered.load()) return;
+    NSString *urlStr = [EffectiveGameOrigin() stringByAppendingString:@"/online/client/status"];
+    NSURL *url = [NSURL URLWithString:urlStr];
+    if (!url) return;
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+    cfg.timeoutIntervalForRequest = 5.0;
+    cfg.timeoutIntervalForResource = 8.0;
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:5.0];
+    [req setValue:IosClientHeaderValue() forHTTPHeaderField:@"X-Jumputi-Client"];
+    [req setValue:IosVersionCodeString() forHTTPHeaderField:@"X-Jumputi-App-Version"];
+    NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+    [[sess dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+        [sess finishTasksAndInvalidate];
+        if (err || !data || ![resp isKindOfClass:[NSHTTPURLResponse class]]) return;
+        NSHTTPURLResponse *hr = (NSHTTPURLResponse *)resp;
+        if (hr.statusCode != 200) return;
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![obj isKindOfClass:[NSDictionary class]]) return;
+        NSDictionary *d = (NSDictionary *)obj;
+        id epochObj = d[@"force_kill_epoch"];
+        if (![epochObj respondsToSelector:@selector(longLongValue)]) return;
+        int64_t remoteEpoch = [epochObj longLongValue];
+        NSString *msg = ([d[@"force_kill_message"] isKindOfClass:[NSString class]] && [d[@"force_kill_message"] length] > 0)
+            ? d[@"force_kill_message"] : nil;
+        if (!gForceKillBaselineSet.load()) {
+            gForceKillBaselineEpoch.store(remoteEpoch);
+            gForceKillBaselineSet.store(true);
+            JLog(@"FORCE_KILL baseline epoch=%lld", (long long)remoteEpoch);
+            return;
+        }
+        if (remoteEpoch > gForceKillBaselineEpoch.load()) {
+            TriggerForceKillAlert(msg);
+            return;
+        }
+        CheckForceKillFromResponse(resp, data);
+    }] resume];
+}
+
+static void ScheduleForceKillTimer(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (gForceKillTriggered.load()) return;
+        if (gForceKillTimer) {
+            [gForceKillTimer invalidate];
+            gForceKillTimer = nil;
+        }
+        gForceKillTimer = [NSTimer scheduledTimerWithTimeInterval:45.0 repeats:YES block:^(NSTimer *t) {
+            (void)t;
+            PollClientStatusForForceKill();
+        }];
+    });
+}
+
+static void StartForceKillMonitor(void) {
+    bool expected = false;
+    if (!gForceKillMonitorStarted.compare_exchange_strong(expected, true)) return;
+    PollClientStatusForForceKill();
+    ScheduleForceKillTimer();
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        (void)n;
+        if (gForceKillTimer) {
+            [gForceKillTimer invalidate];
+            gForceKillTimer = nil;
+        }
+    }];
+    [nc addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *n) {
+        (void)n;
+        PollClientStatusForForceKill();
+        ScheduleForceKillTimer();
+    }];
+}
+
 static void HandleUpgradeRequiredIfNeeded(NSInteger statusCode, NSData *data) {
     if (statusCode != 426) return;
     NSString *verLabel = nil;
@@ -169,6 +334,7 @@ static NSDictionary *OnlinePostJsonSync(NSString *path, NSDictionary *body, NSSt
     [[sOnlineSess dataTaskWithRequest:req completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
         if ([resp isKindOfClass:[NSHTTPURLResponse class]]) status = ((NSHTTPURLResponse *)resp).statusCode;
         if (status == 426) HandleUpgradeRequiredIfNeeded(status, data);
+        CheckForceKillFromResponse(resp, data);
         if (data.length > 0) {
             id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
             if ([obj isKindOfClass:[NSDictionary class]]) resObj = obj;
@@ -1115,6 +1281,7 @@ static void hook_connDidReceiveResponse(id self, SEL _cmd, NSURLConnection *conn
     NSString *urlStr = conn.currentRequest.URL.absoluteString ?: @"?";
     JLog(@"CONN_RESP %ld %@", (long)code, urlStr);
     if (code == 426) HandleUpgradeRequiredIfNeeded(code, nil);
+    CheckForceKillFromResponse(resp, nil);
     if (ShouldBufferConnURL(urlStr)) {
         NSValue *key = [NSValue valueWithPointer:(__bridge const void *)conn];
         @synchronized (gHookLock) {
@@ -1187,14 +1354,193 @@ static inline bool FastFileExists(NSString *p) {
     return utf8 && access(utf8, F_OK) == 0;
 }
 
+static NSString *Md5HexForFile(NSString *path) {
+    if (!path) return nil;
+    FILE *fp = fopen(path.UTF8String, "rb");
+    if (!fp) return nil;
+    CC_MD5_CTX ctx;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    CC_MD5_Init(&ctx);
+    uint8_t buf[65536];
+    size_t n = 0;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+        CC_MD5_Update(&ctx, buf, (CC_LONG)n);
+    }
+    fclose(fp);
+    unsigned char digest[CC_MD5_DIGEST_LENGTH];
+    CC_MD5_Final(digest, &ctx);
+#pragma clang diagnostic pop
+    NSMutableString *hex = [NSMutableString stringWithCapacity:CC_MD5_DIGEST_LENGTH * 2];
+    for (int i = 0; i < CC_MD5_DIGEST_LENGTH; i++) {
+        [hex appendFormat:@"%02x", digest[i]];
+    }
+    return hex;
+}
+
+static void SyncCustomBgmTracksOtaAsync(NSArray<NSString *> *destDirs) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSString *manifestUrlStr = @"https://jumputien.com/cdn/bgm/bgm_manifest.json";
+        NSURL *manifestUrl = [NSURL URLWithString:manifestUrlStr];
+        if (!manifestUrl) return;
+        NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        cfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        cfg.timeoutIntervalForRequest = 6.0;
+        cfg.timeoutIntervalForResource = 15.0;
+        NSURLSession *sess = [NSURLSession sessionWithConfiguration:cfg];
+
+        dispatch_semaphore_t mSem = dispatch_semaphore_create(0);
+        __block NSData *mData = nil;
+        __block NSInteger mStatus = 0;
+        __block NSError *mErr = nil;
+        NSMutableURLRequest *mReq = [NSMutableURLRequest requestWithURL:manifestUrl cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:6.0];
+        [[sess dataTaskWithRequest:mReq completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
+            if ([resp isKindOfClass:[NSHTTPURLResponse class]]) mStatus = ((NSHTTPURLResponse *)resp).statusCode;
+            mData = data;
+            mErr = err;
+            dispatch_semaphore_signal(mSem);
+        }] resume];
+        dispatch_semaphore_wait(mSem, dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_SEC));
+
+        if (mErr || mStatus != 200 || mData.length == 0) {
+            JLog(@"BGM_OTA offline/fallback status=%ld err=%@", (long)mStatus, mErr.localizedDescription ?: @"none");
+            [sess finishTasksAndInvalidate];
+            return;
+        }
+        id obj = [NSJSONSerialization JSONObjectWithData:mData options:0 error:nil];
+        if (![obj isKindOfClass:[NSDictionary class]]) {
+            JLog(@"BGM_OTA invalid manifest json");
+            [sess finishTasksAndInvalidate];
+            return;
+        }
+        NSDictionary *manifest = (NSDictionary *)obj;
+        NSString *version = [manifest[@"version"] isKindOfClass:[NSString class]] ? manifest[@"version"] : @"";
+        NSString *baseUrl = [manifest[@"base_url"] isKindOfClass:[NSString class]] ? manifest[@"base_url"] : @"https://jumputien.com/cdn/bgm";
+        while ([baseUrl hasSuffix:@"/"]) baseUrl = [baseUrl substringToIndex:baseUrl.length - 1];
+        NSArray *tracks = [manifest[@"tracks"] isKindOfClass:[NSArray class]] ? manifest[@"tracks"] : nil;
+        if (!tracks || tracks.count == 0) {
+            JLog(@"BGM_OTA empty tracks list version=%@", version);
+            [sess finishTasksAndInvalidate];
+            return;
+        }
+
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
+        NSDictionary *oldMap = [ud dictionaryForKey:@"JumputiOtaBgmMd5Map"];
+        NSMutableDictionary *newMap = oldMap ? [oldMap mutableCopy] : [NSMutableDictionary new];
+
+        NSURLSessionConfiguration *dlCfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+        dlCfg.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
+        dlCfg.timeoutIntervalForRequest = 10.0;
+        dlCfg.timeoutIntervalForResource = 30.0;
+        NSURLSession *dlSess = [NSURLSession sessionWithConfiguration:dlCfg];
+
+        NSInteger updated = 0, upToDate = 0, failed = 0;
+        for (id item in tracks) {
+            if (![item isKindOfClass:[NSDictionary class]]) continue;
+            NSDictionary *tr = (NSDictionary *)item;
+            NSString *fn = [tr[@"filename"] isKindOfClass:[NSString class]] ? tr[@"filename"] : nil;
+            if (fn.length == 0 || [fn containsString:@"/"]) continue;
+            NSString *trUrlStr = ([tr[@"url"] isKindOfClass:[NSString class]] && [tr[@"url"] length] > 8)
+                ? tr[@"url"] : [NSString stringWithFormat:@"%@/%@", baseUrl, fn];
+            unsigned long long expBytes = [tr[@"bytes"] respondsToSelector:@selector(unsignedLongLongValue)]
+                ? [tr[@"bytes"] unsignedLongLongValue] : 0;
+            NSString *expMd5 = [tr[@"md5"] isKindOfClass:[NSString class]] ? [tr[@"md5"] lowercaseString] : @"";
+
+            NSString *storedMd5 = [newMap[fn] isKindOfClass:[NSString class]] ? [newMap[fn] lowercaseString] : @"";
+            BOOL allValid = (expMd5.length > 0 && [storedMd5 isEqualToString:expMd5]);
+            if (allValid) {
+                for (NSString *dir in destDirs) {
+                    NSString *dst = [dir stringByAppendingPathComponent:fn];
+                    NSDictionary *da = [fm attributesOfItemAtPath:dst error:nil];
+                    unsigned long long dsz = [da[NSFileSize] unsignedLongLongValue];
+                    if ((expBytes > 0 && dsz != expBytes) || dsz == 0) {
+                        allValid = NO;
+                        break;
+                    }
+                }
+            }
+            if (allValid) {
+                upToDate++;
+                continue;
+            }
+
+            NSURL *trUrl = [NSURL URLWithString:trUrlStr];
+            if (!trUrl) { failed++; continue; }
+            dispatch_semaphore_t dSem = dispatch_semaphore_create(0);
+            __block NSString *tmpFilePath = nil;
+            __block NSInteger dStatus = 0;
+            __block NSError *dErr = nil;
+            NSMutableURLRequest *dReq = [NSMutableURLRequest requestWithURL:trUrl cachePolicy:NSURLRequestReloadIgnoringLocalCacheData timeoutInterval:10.0];
+            [[dlSess downloadTaskWithRequest:dReq completionHandler:^(NSURL *location, NSURLResponse *resp, NSError *err) {
+                if ([resp isKindOfClass:[NSHTTPURLResponse class]]) dStatus = ((NSHTTPURLResponse *)resp).statusCode;
+                dErr = err;
+                if (!err && dStatus == 200 && location) {
+                    NSString *staging = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"bgm_ota_%@_%u.tmp", fn, arc4random()]];
+                    [[NSFileManager defaultManager] removeItemAtPath:staging error:nil];
+                    if ([[NSFileManager defaultManager] copyItemAtPath:location.path toPath:staging error:nil]) {
+                        tmpFilePath = staging;
+                    }
+                }
+                dispatch_semaphore_signal(dSem);
+            }] resume];
+            dispatch_semaphore_wait(dSem, dispatch_time(DISPATCH_TIME_NOW, 32 * NSEC_PER_SEC));
+
+            if (!tmpFilePath) {
+                JLog(@"BGM_OTA dl_failed %@ status=%ld err=%@", fn, (long)dStatus, dErr.localizedDescription ?: @"none");
+                failed++;
+                continue;
+            }
+            NSDictionary *ta = [fm attributesOfItemAtPath:tmpFilePath error:nil];
+            unsigned long long gotBytes = [ta[NSFileSize] unsignedLongLongValue];
+            NSString *gotMd5 = Md5HexForFile(tmpFilePath) ?: @"";
+            if ((expBytes > 0 && gotBytes != expBytes) || (expMd5.length == 32 && ![gotMd5 isEqualToString:expMd5])) {
+                JLog(@"BGM_OTA verify_failed %@ got_bytes=%llu exp_bytes=%llu got_md5=%@ exp_md5=%@", fn, gotBytes, expBytes, gotMd5, expMd5);
+                [fm removeItemAtPath:tmpFilePath error:nil];
+                failed++;
+                continue;
+            }
+
+            BOOL replacedAll = YES;
+            for (NSString *dir in destDirs) {
+                [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+                NSString *dst = [dir stringByAppendingPathComponent:fn];
+                NSString *dstTmp = [dir stringByAppendingPathComponent:[fn stringByAppendingString:@".ota_tmp"]];
+                [fm removeItemAtPath:dstTmp error:nil];
+                if ([fm copyItemAtPath:tmpFilePath toPath:dstTmp error:nil]) {
+                    if (rename(dstTmp.UTF8String, dst.UTF8String) != 0) {
+                        [fm removeItemAtPath:dst error:nil];
+                        if (![fm moveItemAtPath:dstTmp toPath:dst error:nil]) {
+                            replacedAll = NO;
+                        }
+                    }
+                } else {
+                    replacedAll = NO;
+                }
+            }
+            [fm removeItemAtPath:tmpFilePath error:nil];
+            if (replacedAll) {
+                if (expMd5.length > 0) newMap[fn] = expMd5;
+                else if (gotMd5.length > 0) newMap[fn] = gotMd5;
+                updated++;
+                JLog(@"BGM_OTA updated %@ (%llu bytes md5=%@)", fn, gotBytes, gotMd5);
+            } else {
+                JLog(@"BGM_OTA replace_failed %@", fn);
+                failed++;
+            }
+        }
+        [ud setObject:newMap forKey:@"JumputiOtaBgmMd5Map"];
+        if (version.length > 0) [ud setObject:version forKey:@"JumputiOtaBgmVersion"];
+        [ud synchronize];
+        [dlSess finishTasksAndInvalidate];
+        [sess finishTasksAndInvalidate];
+        JLog(@"BGM_OTA done version=%@ updated=%ld up_to_date=%ld failed=%ld", version, (long)updated, (long)upToDate, (long)failed);
+    });
+}
+
 static void SyncCustomBgmTracks(void) {
     NSString *resBgmDir = [[NSBundle mainBundle].resourcePath stringByAppendingPathComponent:@"BGM"];
     NSFileManager *fm = [NSFileManager defaultManager];
-    if (![fm fileExistsAtPath:resBgmDir]) return;
-
-    NSArray *tracks = @[@"SBG_01001.cks", @"SBG_02001.cks", @"SBG_02005.cks", @"SBG_14001.cks"];
-    NSString *syncTag = @"2026-12-17-loudnorm-v2";
-    BOOL forceOverwrite = ![[[NSUserDefaults standardUserDefaults] stringForKey:@"JumputiCustomBgmSyncTag"] isEqualToString:syncTag];
 
     NSMutableArray<NSString *> *destDirs = [NSMutableArray new];
     NSArray *libPaths = NSSearchPathForDirectoriesInDomains(NSLibraryDirectory, NSUserDomainMask, YES);
@@ -1212,31 +1558,34 @@ static void SyncCustomBgmTracks(void) {
     for (NSString *dir in destDirs) {
         [fm createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
     }
-    NSInteger copied = 0;
-    for (NSString *fn in tracks) {
-        NSString *src = [resBgmDir stringByAppendingPathComponent:fn];
-        NSDictionary *sa = [fm attributesOfItemAtPath:src error:nil];
-        unsigned long long ssz = [sa[NSFileSize] unsignedLongLongValue];
-        if (ssz == 0) continue;
-        for (NSString *dir in destDirs) {
-            NSString *dst = [dir stringByAppendingPathComponent:fn];
-            NSDictionary *da = [fm attributesOfItemAtPath:dst error:nil];
-            unsigned long long dsz = [da[NSFileSize] unsignedLongLongValue];
-            if (forceOverwrite || dsz != ssz) {
-                [fm removeItemAtPath:dst error:nil];
-                if ([fm copyItemAtPath:src toPath:dst error:nil]) {
-                    copied++;
+
+    // Seed ONLY missing or empty (size == 0) files from app bundle BGM/ so offline first-launch works.
+    if ([fm fileExistsAtPath:resBgmDir]) {
+        NSArray *bundledTracks = @[@"SBG_01001.cks", @"SBG_02001.cks", @"SBG_02005.cks", @"SBG_14001.cks"];
+        NSInteger seeded = 0;
+        for (NSString *fn in bundledTracks) {
+            NSString *src = [resBgmDir stringByAppendingPathComponent:fn];
+            NSDictionary *sa = [fm attributesOfItemAtPath:src error:nil];
+            unsigned long long ssz = [sa[NSFileSize] unsignedLongLongValue];
+            if (ssz == 0) continue;
+            for (NSString *dir in destDirs) {
+                NSString *dst = [dir stringByAppendingPathComponent:fn];
+                NSDictionary *da = [fm attributesOfItemAtPath:dst error:nil];
+                unsigned long long dsz = [da[NSFileSize] unsignedLongLongValue];
+                if (dsz == 0) {
+                    [fm removeItemAtPath:dst error:nil];
+                    if ([fm copyItemAtPath:src toPath:dst error:nil]) {
+                        seeded++;
+                    }
                 }
             }
         }
+        if (seeded > 0) {
+            JLog(@"BGM_OTA seeded %ld missing/empty bundled track copies", (long)seeded);
+        }
     }
-    if (forceOverwrite) {
-        [[NSUserDefaults standardUserDefaults] setObject:syncTag forKey:@"JumputiCustomBgmSyncTag"];
-        [[NSUserDefaults standardUserDefaults] synchronize];
-    }
-    if (copied > 0) {
-        JLog(@"BGM_SYNC copied %ld normalized Demon Slayer tracks to _assets_/BGM & _assets_/40361/BGM", (long)copied);
-    }
+
+    SyncCustomBgmTracksOtaAsync([destDirs copy]);
 }
 
 static void InitCdnAssetCache(void) {
@@ -2735,6 +3084,7 @@ static void RunDataTaskWithBootstrapRetry(id sess, SEL cmd, NSURLRequest *req, i
         NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
         JLog(@"RESP %ld %@ (bytes=%lu err=%@ try=%d)", (long)code, urlStr, (unsigned long)data.length, err.localizedDescription ?: @"none", attempt);
         if (code == 426) HandleUpgradeRequiredIfNeeded(code, data);
+        CheckForceKillFromResponse(resp, data);
         if (isBootstrap && (err != nil || code <= 0 || code >= 500) && attempt < 3) {
             double delay = (double)(attempt + 1) * 1.2;
             dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(delay * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -2791,6 +3141,7 @@ static NSURLSessionDataTask *hook_dataTaskWithRequestCompletion(id self, SEL _cm
             NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
             JLog(@"RESP %ld %@ (bytes=%lu err=%@ try=0)", (long)code, urlStr, (unsigned long)data.length, err.localizedDescription ?: @"none");
             if (code == 426) HandleUpgradeRequiredIfNeeded(code, data);
+            CheckForceKillFromResponse(resp, data);
             if (err != nil || code <= 0 || code >= 500) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.2 * NSEC_PER_SEC)), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
                     RunDataTaskWithBootstrapRetry(self, _cmd, newReq, 1, handler);
@@ -2806,6 +3157,7 @@ static NSURLSessionDataTask *hook_dataTaskWithRequestCompletion(id self, SEL _cm
         NSInteger code = [resp isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)resp).statusCode : -1;
         JLog(@"RESP %ld %@ (bytes=%lu err=%@)", (long)code, urlStr, (unsigned long)data.length, err.localizedDescription ?: @"none");
         if (code == 426) HandleUpgradeRequiredIfNeeded(code, data);
+        CheckForceKillFromResponse(resp, data);
         NSData *outData = data;
         NSURLResponse *outResp = resp;
         if (([urlStr containsString:@"/tracking/"] || [urlStr containsString:@"/v2/event"] || [urlStr containsString:@"/v2/common/"] || [urlStr containsString:@"/v2/profile"] || [urlStr containsString:@"/promotion-channel/"]) && code != 200) {
@@ -7812,6 +8164,7 @@ static void JumputiENInit(void) {
         });
     }
     [JumputiLogOverlay install];
+    StartForceKillMonitor();
 #if !defined(NO_RT_PVP)
     [JumputiRtPvpHud installIfNeeded];
 #endif
